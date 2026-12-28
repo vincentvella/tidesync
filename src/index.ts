@@ -4,6 +4,7 @@ import type { ZodType } from 'zod';
 
 import type { SyncDb } from './core.js';
 
+export type { SyncAccount, SyncConfig, SyncState } from './account.js';
 export type { SyncDb } from './core.js';
 
 export type Definition<C extends { id: string }> = {

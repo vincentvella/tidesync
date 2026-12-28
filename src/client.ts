@@ -112,7 +112,7 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     socket = ws;
     const hello = () => send({ type: 'hello', protocol: definition.protocol, since: since() });
     let heard = true;
-    clearInterval(beat);
+    if (beat) clearInterval(beat);
     beat = setInterval(() => {
       if (!heard) return reconnect();
       heard = false;
@@ -142,8 +142,8 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
   }
 
   function drop() {
-    clearTimeout(timer);
-    clearInterval(beat);
+    if (timer) clearTimeout(timer);
+    if (beat) clearInterval(beat);
     const ws = socket;
     socket = null;
     ws?.close();
@@ -158,7 +158,7 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
 
   function retry() {
     if (!running) return;
-    clearInterval(beat);
+    if (beat) clearInterval(beat);
     set('offline');
     timer = setTimeout(connect, Math.min(30_000, retryMs * 2 ** failures++));
   }
