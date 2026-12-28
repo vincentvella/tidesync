@@ -126,7 +126,9 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     if (mine !== attempt) return ws.close();
     connecting = false;
     socket = ws;
-    const hello = () => send({ type: 'hello', protocol: definition.protocol, since: since() });
+    const hello = () => {
+      if (socket === ws) send({ type: 'hello', protocol: definition.protocol, since: since() });
+    };
     let heard = true;
     if (beat) clearInterval(beat);
     beat = setInterval(() => {
