@@ -28,6 +28,8 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
         return new Response(null, { status: 302, headers: { location: `${returnTo}?${new URLSearchParams({ code, state: q.get('state') ?? '' })}` } });
       },
       '/oauth/token': async (req) => {
+        if (server.down) return new Response(null, { status: 503 });
+        await Bun.sleep(server.delay);
         const form = new URLSearchParams(await req.text());
         if (form.get('grant_type') === 'refresh_token') {
           const token = form.get('refresh_token') ?? '';
@@ -41,12 +43,13 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
         return code && code.challenge === challenge && code.returnTo === form.get('redirect_uri') ? Response.json(issue(code.user)) : Response.json({ error: 'invalid_grant' }, { status: 400 });
       },
       '/oauth/userinfo': (req) => {
+        if (server.down) return new Response(null, { status: 503 });
         const user = access.get(req.headers.get('authorization')?.replace('Bearer ', '') ?? '');
         return user ? Response.json({ sub: user }) : new Response(null, { status: 401 });
       },
     },
   });
-  const server = { /** Give this as the issuer. */ url: `http://127.0.0.1:${http.port}`, lifetime: 3600, tokenFor: (user: string) => issue(user).access_token, revoke: () => (access.clear(), refresh.clear()), stop: () => http.stop(true) };
+  const server = { /** Give this as the issuer. */ url: `http://127.0.0.1:${http.port}`, lifetime: 3600, /** Answers 503 to everything but the sign-in page. */ down: false, /** Waits this long before giving out tokens. */ delay: 0, tokenFor: (user: string) => issue(user).access_token, revoke: () => (access.clear(), refresh.clear()), stop: () => http.stop(true) };
   return server;
 }
 

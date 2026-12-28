@@ -1,63 +1,21 @@
 // Real devices (their own databases) against the real cloud code, run locally by Wrangler.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asc } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/bun-sqlite';
-import { migrate } from 'drizzle-orm/bun-sqlite/migrator';
 
 import { openSync } from '../src/bun.js';
-import { syncClient } from '../src/client.js';
-import { CLOSED, type SyncDb } from '../src/core.js';
-import { fakeSignIn } from '../src/testing.js';
-import { app, parts, type Change } from './app.js';
+import { CLOSED } from '../src/core.js';
+import { app, type Change } from './app.js';
+import { all, localCloud, until, uuid } from './cloud.js';
 
 const migrationsFolder = join(import.meta.dir, 'migrations');
-const port = 40000 + Math.floor(Math.random() * 20000);
-const url = `ws://127.0.0.1:${port}/sync`;
-const temp = mkdtempSync(join(tmpdir(), 'tidesync-'));
-const signIn = fakeSignIn();
-let cloud: ReturnType<typeof Bun.spawn>;
-const startCloud = async () => {
-  cloud = Bun.spawn([join(import.meta.dir, '../node_modules/.bin/wrangler'), 'dev', '-c', join(import.meta.dir, 'wrangler.jsonc'), '--port', String(port), '--persist-to', join(temp, 'cloud'), '--var', `ISSUER:${signIn.url}`], {
-    stdout: 'ignore',
-    stderr: 'ignore',
-    env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
-  });
-  await until(() => fetch(`http://127.0.0.1:${port}/`).then((r) => r.status === 404, () => false), 30_000);
-};
-const stopCloud = async () => {
-  cloud.kill();
-  await cloud.exited;
-};
-
-async function until(ok: () => boolean | Promise<boolean>, ms = 8000) {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (await ok()) return;
-  throw new Error('waited too long');
-}
-const connect = (token: string) => new WebSocket(url, { headers: { authorization: `Bearer ${token}` } } as unknown as string[]);
-const all = (db: SyncDb) => db.select().from(parts).orderBy(asc(parts.name)).all();
-function device(user: string | null, definition = app) {
-  const token = user ? signIn.tokenFor(user) : 'nonsense';
-  const db = drizzle(new Database(':memory:'));
-  migrate(db, { migrationsFolder });
-  const refused: string[] = [];
-  const client = syncClient({ definition, db, open: async () => connect(token), onRefused: (ids) => refused.push(...ids), retryMs: 50 });
-  return { ...client, refused, counts: () => Object.fromEntries(client.read(all).map((p) => [p.name, p.quantity])), stored: () => all(db).length };
-}
-const uuid = () => crypto.randomUUID();
+const { url, temp, signIn, connect, device: make, start: startCloud, stop: stopCloud, end } = localCloud();
+const device = (user: string | null, definition = app) => make<Change>(user, { definition });
 const add = (name: string, quantity: number) => ({ id: uuid(), type: 'add' as const, partId: uuid(), name, quantity });
 const adjust = (part: { partId: string }, by: number): Change => ({ id: uuid(), type: 'adjust', partId: part.partId, by });
 
 setDefaultTimeout(60_000);
-beforeAll(startCloud);
-afterAll(async () => {
-  await stopCloud();
-  signIn.stop();
-  rmSync(temp, { recursive: true, force: true });
-});
+beforeAll(() => startCloud());
+afterAll(end);
 
 test('a change on one device shows on the other, and on no other account', async () => {
   const [a, b, stranger] = [device('ann'), device('ann'), device('bob')];

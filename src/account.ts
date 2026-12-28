@@ -36,6 +36,13 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     await device.save(next && JSON.stringify(next));
     session = next;
   };
+  // A refresh token works once: only one renewal runs at a time, and the new token is kept before anything uses it.
+  let renewing: Promise<void> | undefined;
+  const renew = (from: Session) =>
+    (renewing ??= (async () => {
+      const next = await refreshed(config, from);
+      if (session === from) await keep(next); // unless they signed out meanwhile
+    })().finally(() => (renewing = undefined)));
   const changed = () => listeners.forEach((l) => l());
   const client = syncClient<C>({
     definition,
@@ -44,8 +51,8 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     onUpdate: changed,
     open: async () => {
       if (!session) throw new SignedOut();
-      // A refresh token works once, so the new one is kept before anything uses it.
-      if (session.expires < Date.now() + 60_000) await keep(await refreshed(config, session));
+      if (session.expires < Date.now() + 60_000) await renew(session);
+      if (!session) throw new SignedOut();
       return connect(config.cloud, { authorization: `Bearer ${session.access}` });
     },
   });

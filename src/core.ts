@@ -51,13 +51,35 @@ export const pending = sqliteTable('_sync_pending', {
   id: text().notNull().unique(),
   change: text({ mode: 'json' }).$type<any>().notNull(),
 });
-/** Devices only: one row, the last change taken from the cloud. */
+/** Row SEEN is the last change in the tables here, and row BUILT the protocol whose `apply` made them. */
 export const cursor = sqliteTable('_sync_cursor', { id: integer().primaryKey(), seq: integer().notNull() });
+
+const [SEEN, BUILT] = [1, 2];
+
+/** What the tables here were made from; null when nothing has been put in them, or not by this protocol, so they must be made again. */
+export const seen = (db: SyncDb, protocol: number): number | null => {
+  const rows = new Map(db.select().from(cursor).all().map((r) => [r.id, r.seq]));
+  return rows.get(BUILT) === protocol ? (rows.get(SEEN) ?? 0) : null;
+};
+export function setSeen(db: SyncDb, protocol: number, seq: number) {
+  for (const row of [{ id: SEEN, seq }, { id: BUILT, seq: protocol }]) db.insert(cursor).values(row).onConflictDoUpdate({ target: cursor.id, set: row }).run();
+}
+
+/** True when parsing dropped something, which means the sender is a newer build and what it said would be only partly understood. */
+export function dropped(raw: unknown, parsed: unknown): boolean {
+  if (raw === null || typeof raw !== 'object') return false;
+  if (parsed === null || typeof parsed !== 'object') return true;
+  return Object.entries(raw).some(([key, value]) => !(key in parsed) || dropped(value, (parsed as Record<string, unknown>)[key]));
+}
 
 export function createLog(db: SyncDb) {
   db.run(sql`create table if not exists _sync_log (seq integer primary key autoincrement not null, id text not null unique, change text not null)`);
+  createCursor(db);
 }
 export function createQueue(db: SyncDb) {
   db.run(sql`create table if not exists _sync_pending ("order" integer primary key autoincrement not null, id text not null unique, change text not null)`);
+  createCursor(db);
+}
+function createCursor(db: SyncDb) {
   db.run(sql`create table if not exists _sync_cursor (id integer primary key not null, seq integer not null)`);
 }

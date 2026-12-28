@@ -126,7 +126,12 @@ For tests and local runs, `fakeSignIn()` from `tidesync/testing` stands in for a
 
 ## Changing it later
 
-Older builds stay in use. They stop syncing if they meet a kind of change they don't know, and pick up again once updated. Raise `protocol` when an older build would misread a change: those devices then show `outdated` and keep their unsent changes until they update.
+People keep using old builds, and the cloud keeps every change ever made. So:
+
+- **Deploy the cloud first**, then release the apps. A device that is newer than its cloud shows `failed`, keeps its changes, and sends them the next time the app starts after the cloud is updated.
+- **Keep accepting old changes.** Make a new field optional, and never remove a kind of change or tighten its rules. New devices replay all of them.
+- **Adding a kind of change or a field needs nothing else.** An older build works normally until it meets one, then shows `outdated` and stops there. After updating, it carries on from the same place and misses nothing.
+- **Raise `protocol` when `apply` would treat an old change differently.** Older builds show `outdated` until updated. Updated devices, and the cloud, rebuild their tables from history. Every old change must still apply, or the rebuild is undone.
 
 ## Limits
 

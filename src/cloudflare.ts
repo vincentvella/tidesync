@@ -4,7 +4,7 @@ import { asc, eq, gt } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
-import { CLOSED, createLog, log, messages, PING, PONG, type FromCloud, type Logged } from './core.js';
+import { CLOSED, createLog, dropped, log, messages, PING, PONG, seen, setSeen, type FromCloud, type Logged } from './core.js';
 import type { Definition } from './index.js';
 
 const PAGE = 500;
@@ -22,6 +22,22 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
       void ctx.blockConcurrencyWhile(async () => {
         await migrate(this.db, migrations);
         createLog(this.db);
+        this.rebuild();
+      });
+    }
+
+    /** @internal Makes the tables again from history when `apply` has changed. Undone if any change no longer applies. */
+    rebuild() {
+      if (seen(this.db, definition.protocol) !== null) return;
+      this.db.transaction((tx) => {
+        for (const table of definition.tables) tx.delete(table).run();
+        for (let since = 0; ; ) {
+          const page = tx.select().from(log).where(gt(log.seq, since)).orderBy(asc(log.seq)).limit(PAGE).all();
+          for (const { change } of page) definition.apply(tx, definition.change.parse(change));
+          if (page.length < PAGE) break;
+          since = page.at(-1)!.seq;
+        }
+        setSeen(tx, definition.protocol, 0);
       });
     }
 
@@ -34,13 +50,16 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
     override webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
       let message;
       try {
-        message = fromDevice.parse(JSON.parse(String(data)));
+        const raw = JSON.parse(String(data));
+        message = fromDevice.parse(raw);
+        if (dropped(raw, message)) throw new Error('This cloud is older than the device');
       } catch {
         return ws.close(CLOSED.malformed, 'Malformed message');
       }
       switch (message.type) {
         case 'hello': {
-          if (message.protocol !== definition.protocol) return ws.close(CLOSED.outdated, 'Update the app to keep syncing');
+          if (message.protocol > definition.protocol) return ws.close(CLOSED.malformed, 'This cloud is older than the device');
+          if (message.protocol < definition.protocol) return ws.close(CLOSED.outdated, 'Update the app to keep syncing');
           for (let since = message.since; ; ) {
             const page = this.db.select({ seq: log.seq, change: log.change }).from(log).where(gt(log.seq, since)).orderBy(asc(log.seq)).limit(PAGE).all();
             if (page.length) this.tell(ws, { type: 'changes', changes: page });
@@ -69,9 +88,9 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
       const again: Logged<C>[] = []; // told again, so the device knows they arrived
       const refused: string[] = [];
       for (const change of changes) {
-        const seen = this.db.select().from(log).where(eq(log.id, change.id)).get();
-        if (seen) {
-          again.push({ seq: seen.seq, change: seen.change });
+        const known = this.db.select().from(log).where(eq(log.id, change.id)).get();
+        if (known) {
+          again.push({ seq: known.seq, change: known.change });
           continue;
         }
         try {

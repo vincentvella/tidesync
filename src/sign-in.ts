@@ -22,8 +22,19 @@ export type Device = {
 /** The sign-in service no longer accepts this session, as opposed to being unreachable. */
 export class SignedOut extends Error {}
 
+/** Gives up after 15 s, so a stalled request can't hold up syncing for good. */
+async function request(url: string, init: RequestInit) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 15_000);
+  try {
+    return await fetch(url, { ...init, signal: stop.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function requestTokens({ issuer, clientId }: SyncConfig, fields: Record<string, string>) {
-  const res = await fetch(`${issuer}/oauth/token`, {
+  const res = await request(`${issuer}/oauth/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, ...fields }).toString(),
@@ -49,7 +60,7 @@ export async function signIn(config: SyncConfig, device: Device): Promise<Sessio
   const code = answer.get('code');
   if (!code) throw new Error(answer.get('error_description') ?? 'Sign-in was refused.');
   const tokens = await requestTokens(config, { grant_type: 'authorization_code', code, redirect_uri: back.returnTo, code_verifier: verifier });
-  const res = await fetch(`${config.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${tokens.access}` } });
+  const res = await request(`${config.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${tokens.access}` } });
   if (!res.ok) throw new Error(`The sign-in service answered ${res.status}. Try again.`);
   return { ...tokens, user: z.object({ sub: z.string().min(1) }).parse(await res.json()).sub };
 }

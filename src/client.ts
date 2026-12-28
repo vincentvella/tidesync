@@ -1,7 +1,7 @@
 // A device's side of live sync. It works on its own database first and talks to the cloud when it can.
 import { asc, inArray } from 'drizzle-orm';
 
-import { CLOSED, createQueue, cursor, messages, pending, PING, PONG, PUSH_LIMIT, type FromCloud, type FromDevice, type SyncDb } from './core.js';
+import { CLOSED, createQueue, cursor, dropped, messages, pending, PING, PONG, PUSH_LIMIT, seen, setSeen, type FromCloud, type FromDevice, type SyncDb } from './core.js';
 import type { Definition } from './index.js';
 import { SignedOut } from './sign-in.js';
 
@@ -18,12 +18,14 @@ type Options<C extends { id: string }> = {
   onRefused?: (ids: string[]) => void;
   /** Before the first new try, then twice as long each time up to 30 s. */
   retryMs?: number;
+  /** How often to check that a quiet connection still works. */
+  beatMs?: number;
 };
 
 /** Thrown to undo a transaction that was only for looking. */
 const UNDO = Symbol('undo');
 
-export function syncClient<C extends { id: string }>({ definition, db, open, onUpdate = () => {}, onRefused = () => {}, retryMs = 1000 }: Options<C>) {
+export function syncClient<C extends { id: string }>({ definition, db, open, onUpdate = () => {}, onRefused = () => {}, retryMs = 1000, beatMs = 20_000 }: Options<C>) {
   createQueue(db);
   const { fromCloud } = messages(definition);
   let status: SyncStatus = 'offline';
@@ -31,6 +33,7 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
   let running = false;
   let failures = 0;
   let connecting = false;
+  let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let beat: ReturnType<typeof setInterval> | undefined;
 
@@ -39,7 +42,16 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     onUpdate();
   };
   const send = (message: FromDevice<C>) => socket?.send(JSON.stringify(message));
-  const since = () => db.select().from(cursor).get()?.seq ?? 0;
+  const since = () => seen(db, definition.protocol) ?? 0;
+  const clear = (tx: SyncDb) => {
+    for (const table of [...definition.tables, cursor]) tx.delete(table).run();
+  };
+  /** Before the first thing the cloud says: what an older `apply` made is made again. Until then it stays, to be read offline. */
+  const renew = (tx: SyncDb) => {
+    if (seen(tx, definition.protocol) !== null) return;
+    clear(tx);
+    setSeen(tx, definition.protocol, 0);
+  };
   const waiting = (): C[] => db.select().from(pending).orderBy(asc(pending.order)).all().map((p) => p.change);
 
   const settle = (tx: SyncDb, ids: string[]) => tx.delete(pending).where(inArray(pending.id, ids)).run();
@@ -70,13 +82,14 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     switch (message.type) {
       case 'changes':
         db.transaction((tx) => {
+          renew(tx);
           let last = since();
           for (const { seq, change } of message.changes) {
             if (seq <= last) continue; // sent again because we pushed it again
             definition.apply(tx, change);
             last = seq;
           }
-          tx.insert(cursor).values({ id: 1, seq: last }).onConflictDoUpdate({ target: cursor.id, set: { seq: last } }).run();
+          setSeen(tx, definition.protocol, last);
           settle(tx, message.changes.map((c) => c.change.id));
         });
         return onUpdate();
@@ -85,6 +98,7 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
         onRefused(message.ids);
         return onUpdate();
       case 'ready': {
+        db.transaction(renew);
         failures = 0;
         set('live');
         const changes = waiting();
@@ -99,16 +113,18 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
   async function connect() {
     if (!running) return;
     connecting = true;
+    const mine = ++attempt;
     if (!failures) set('connecting'); // later tries stay "offline", so the screen doesn't flicker
     let ws: WebSocket;
     try {
       ws = await open();
     } catch (e) {
+      if (mine !== attempt) return; // stopped meanwhile
       connecting = false;
       return e instanceof SignedOut ? end('signed-out') : retry();
     }
+    if (mine !== attempt) return ws.close();
     connecting = false;
-    if (!running) return ws.close();
     socket = ws;
     const hello = () => send({ type: 'hello', protocol: definition.protocol, since: since() });
     let heard = true;
@@ -117,16 +133,20 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
       if (!heard) return reconnect();
       heard = false;
       if (ws.readyState === 1) ws.send(PING);
-    }, 20_000);
+    }, beatMs);
     ws.onmessage = ({ data }) => {
       if (socket !== ws) return;
       heard = true;
       if (data === PONG) return;
       try {
-        receive(fromCloud.parse(JSON.parse(String(data))));
+        const raw = JSON.parse(String(data));
+        const { success, data: message } = fromCloud.safeParse(raw);
+        // Taking only the part this build understands would leave a hole that updating the app couldn't fill.
+        if (!success || dropped(raw, message)) return end('outdated');
+        receive(message as FromCloud<C>);
       } catch (e) {
         console.warn('Sync stopped on a message it could not use', e);
-        end('failed'); // trying again would only get the same message
+        end('failed'); // trying again at once would only get the same message
       }
     };
     ws.onclose = ({ code }) => {
@@ -142,6 +162,8 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
   }
 
   function drop() {
+    attempt++;
+    connecting = false;
     if (timer) clearTimeout(timer);
     if (beat) clearInterval(beat);
     const ws = socket;
@@ -185,7 +207,8 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     /** Empties this device, unsent changes included. */
     forget: () =>
       db.transaction((tx) => {
-        for (const table of [...definition.tables, pending, cursor]) tx.delete(table).run();
+        clear(tx);
+        tx.delete(pending).run();
       }),
     start() {
       if (running) return;

@@ -2,5 +2,5 @@
   "extends": "../tsconfig.json",
   "compilerOptions": { "noEmit": true, "rootDir": "..", "allowImportingTsExtensions": true },
   "include": ["*.ts"],
-  "exclude": ["worker.ts"]
+  "exclude": ["worker*.ts"]
 }

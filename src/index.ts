@@ -8,7 +8,7 @@ export type { SyncAccount, SyncConfig, SyncState } from './account.js';
 export type { SyncDb } from './core.js';
 
 export type Definition<C extends { id: string }> = {
-  /** Raise it when older builds would misread a change. The cloud then asks them to update. */
+  /** Raise it when `apply` would treat an old change differently. Older builds are asked to update, and every copy is rebuilt from history. */
   protocol: number;
   /** Every kind of change, usually a discriminated union. `id` is a UUID made on the device, so sending a change twice is harmless. */
   change: ZodType<C>;
