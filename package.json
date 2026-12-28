@@ -10,7 +10,7 @@
   "type": "module",
   "sideEffects": false,
   "bin": {
-    "tidesync-migrations": "./dist/migrations.js"
+    "tidesync-migrations": "dist/migrations.js"
   },
   "exports": {
     ".": {
