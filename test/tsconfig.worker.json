@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.cloudflare.json",
+  "compilerOptions": { "noEmit": true, "rootDir": ".." },
+  "include": ["worker.ts"]
+}

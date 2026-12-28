@@ -1,0 +1,23 @@
+// What an app defines once and shares between its devices and its cloud.
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import type { ZodType } from 'zod';
+
+import type { SyncDb } from './core.js';
+
+export type { SyncDb } from './core.js';
+
+export type Definition<C extends { id: string }> = {
+  /** Raise it when older builds would misread a change. The cloud then asks them to update. */
+  protocol: number;
+  /** Every kind of change, usually a discriminated union. `id` is a UUID made on the device, so sending a change twice is harmless. */
+  change: ZodType<C>;
+  /** The app's synced tables. Signing out, or signing in as someone else, empties them on the device. */
+  tables: SQLiteTable[];
+  /**
+   * Makes one change to the tables. Every device and the cloud run it in the same order, so it must depend only on its arguments:
+   * no clock, no random values. Throwing refuses the change. Something another device may have deleted should be ignored, not thrown.
+   */
+  apply: (db: SyncDb, change: C) => void;
+};
+
+export const defineSync = <C extends { id: string }>(definition: Definition<C>) => definition;

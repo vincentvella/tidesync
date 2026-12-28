@@ -1,0 +1,199 @@
+// A device's side of live sync. It works on its own database first and talks to the cloud when it can.
+import { asc, inArray } from 'drizzle-orm';
+
+import { CLOSED, createQueue, cursor, messages, pending, PING, PONG, PUSH_LIMIT, type FromCloud, type FromDevice, type SyncDb } from './core.js';
+import type { Definition } from './index.js';
+import { SignedOut } from './sign-in.js';
+
+export type SyncStatus = 'offline' | 'connecting' | 'live' | 'outdated' | 'signed-out' | 'failed';
+const GAVE_UP: Partial<Record<number, SyncStatus>> = { [CLOSED.outdated]: 'outdated', [CLOSED.signedOut]: 'signed-out', [CLOSED.malformed]: 'failed' };
+
+type Options<C extends { id: string }> = {
+  definition: Definition<C>;
+  db: SyncDb;
+  /** Opens a connection that says who this is. Throws SignedOut when that's over, anything else when offline. */
+  open: () => Promise<WebSocket>;
+  onUpdate?: () => void;
+  /** The cloud wouldn't take these changes, so they were undone here too. */
+  onRefused?: (ids: string[]) => void;
+  /** Before the first new try, then twice as long each time up to 30 s. */
+  retryMs?: number;
+};
+
+/** Thrown to undo a transaction that was only for looking. */
+const UNDO = Symbol('undo');
+
+export function syncClient<C extends { id: string }>({ definition, db, open, onUpdate = () => {}, onRefused = () => {}, retryMs = 1000 }: Options<C>) {
+  createQueue(db);
+  const { fromCloud } = messages(definition);
+  let status: SyncStatus = 'offline';
+  let socket: WebSocket | null = null;
+  let running = false;
+  let failures = 0;
+  let connecting = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let beat: ReturnType<typeof setInterval> | undefined;
+
+  const set = (next: SyncStatus) => {
+    status = next;
+    onUpdate();
+  };
+  const send = (message: FromDevice<C>) => socket?.send(JSON.stringify(message));
+  const since = () => db.select().from(cursor).get()?.seq ?? 0;
+  const waiting = (): C[] => db.select().from(pending).orderBy(asc(pending.order)).all().map((p) => p.change);
+
+  const settle = (tx: SyncDb, ids: string[]) => tx.delete(pending).where(inArray(pending.id, ids)).run();
+
+  /** Runs `look` as if this device's own unconfirmed changes had been made, then undoes them. */
+  function ahead<T>(look: (tx: SyncDb) => T): T {
+    const changes = waiting();
+    let result!: T;
+    try {
+      db.transaction((tx) => {
+        for (const change of changes) {
+          try {
+            tx.transaction((one) => definition.apply(one, change));
+          } catch {
+            // no longer possible after what another device did; the cloud will refuse it too
+          }
+        }
+        result = look(tx);
+        throw UNDO;
+      });
+    } catch (e) {
+      if (e !== UNDO) throw e;
+    }
+    return result;
+  }
+
+  function receive(message: FromCloud<C>) {
+    switch (message.type) {
+      case 'changes':
+        db.transaction((tx) => {
+          let last = since();
+          for (const { seq, change } of message.changes) {
+            if (seq <= last) continue; // sent again because we pushed it again
+            definition.apply(tx, change);
+            last = seq;
+          }
+          tx.insert(cursor).values({ id: 1, seq: last }).onConflictDoUpdate({ target: cursor.id, set: { seq: last } }).run();
+          settle(tx, message.changes.map((c) => c.change.id));
+        });
+        return onUpdate();
+      case 'refused':
+        settle(db, message.ids);
+        onRefused(message.ids);
+        return onUpdate();
+      case 'ready': {
+        failures = 0;
+        set('live');
+        const changes = waiting();
+        for (let i = 0; i < changes.length; i += PUSH_LIMIT) send({ type: 'push', changes: changes.slice(i, i + PUSH_LIMIT) });
+        return;
+      }
+      default:
+        return message satisfies never;
+    }
+  }
+
+  async function connect() {
+    if (!running) return;
+    connecting = true;
+    if (!failures) set('connecting'); // later tries stay "offline", so the screen doesn't flicker
+    let ws: WebSocket;
+    try {
+      ws = await open();
+    } catch (e) {
+      connecting = false;
+      return e instanceof SignedOut ? end('signed-out') : retry();
+    }
+    connecting = false;
+    if (!running) return ws.close();
+    socket = ws;
+    const hello = () => send({ type: 'hello', protocol: definition.protocol, since: since() });
+    let heard = true;
+    clearInterval(beat);
+    beat = setInterval(() => {
+      if (!heard) return reconnect();
+      heard = false;
+      if (ws.readyState === 1) ws.send(PING);
+    }, 20_000);
+    ws.onmessage = ({ data }) => {
+      if (socket !== ws) return;
+      heard = true;
+      if (data === PONG) return;
+      try {
+        receive(fromCloud.parse(JSON.parse(String(data))));
+      } catch (e) {
+        console.warn('Sync stopped on a message it could not use', e);
+        end('failed'); // trying again would only get the same message
+      }
+    };
+    ws.onclose = ({ code }) => {
+      if (socket !== ws) return;
+      socket = null;
+      const final = GAVE_UP[code ?? 0];
+      if (final) end(final);
+      else retry();
+    };
+    ws.onerror = () => {}; // a close follows
+    if (ws.readyState === 1) hello();
+    else ws.onopen = hello;
+  }
+
+  function drop() {
+    clearTimeout(timer);
+    clearInterval(beat);
+    const ws = socket;
+    socket = null;
+    ws?.close();
+  }
+
+  /** Try again now: the connection looks dead, or the device just woke up. */
+  function reconnect() {
+    if (!running || connecting) return; // already asking for one
+    drop();
+    void connect();
+  }
+
+  function retry() {
+    if (!running) return;
+    clearInterval(beat);
+    set('offline');
+    timer = setTimeout(connect, Math.min(30_000, retryMs * 2 ** failures++));
+  }
+
+  function end(as: SyncStatus) {
+    running = false;
+    drop();
+    set(as);
+  }
+
+  return {
+    status: () => status,
+    /** Reads the tables with this device's own unconfirmed changes included. Only for reading: whatever it writes is undone. */
+    read: <T>(query: (db: SyncDb) => T): T => (waiting().length ? ahead(query) : query(db)),
+    waiting: () => waiting().length,
+    /** Kept here first, so it survives being offline or closed. */
+    change(input: C) {
+      const change = definition.change.parse(input);
+      ahead((tx) => definition.apply(tx, change)); // throws here, where the person can be told, rather than later
+      db.insert(pending).values({ id: change.id, change }).run();
+      if (status === 'live') send({ type: 'push', changes: [change] });
+      onUpdate();
+    },
+    /** Empties this device, unsent changes included. */
+    forget: () =>
+      db.transaction((tx) => {
+        for (const table of [...definition.tables, pending, cursor]) tx.delete(table).run();
+      }),
+    start() {
+      if (running) return;
+      running = true;
+      failures = 0;
+      void connect();
+    },
+    reconnect,
+    stop: () => end('offline'),
+  };
+}

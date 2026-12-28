@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "NodeNext", "lib": ["ESNext", "DOM"], "strict": true, "noUncheckedIndexedAccess": true,
+    "declaration": true, "skipLibCheck": true, "types": ["bun"], "rootDir": "src", "outDir": "dist"
+  },
+  "include": ["src"],
+  "exclude": ["src/cloudflare.ts"]
+}

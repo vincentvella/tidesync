@@ -1,0 +1,91 @@
+// One device: who is signed in, and their synced data.
+import { syncClient, type SyncStatus } from './client.js';
+import type { SyncDb } from './core.js';
+import type { Definition } from './index.js';
+import { refreshed, sessionSchema, signIn, SignedOut, type Device, type Session } from './sign-in.js';
+
+/** None of these are secret. */
+export type SyncConfig = {
+  /** The Worker's address, e.g. wss://sync.example.com. */
+  cloud: string;
+  /** The sign-in service, e.g. Clerk's Frontend API address, without a trailing slash. */
+  issuer: string;
+  clientId: string;
+};
+export type SyncState = { signedIn: boolean; status: SyncStatus; /** Changes not sent yet. */ waiting: number };
+
+export type AccountOptions<C extends { id: string }> = {
+  definition: Definition<C>;
+  config: SyncConfig;
+  onRefused?: (ids: string[]) => void;
+};
+type Options<C extends { id: string }> = AccountOptions<C> & {
+  db: SyncDb;
+  device: Device;
+  /** A WebSocket that sends this header; how to ask for one differs by platform. */
+  connect: (url: string, headers: { authorization: string }) => WebSocket;
+};
+
+export async function syncAccount<C extends { id: string }>({ definition, db, config, device, connect, onRefused }: Options<C>) {
+  const listeners = new Set<() => void>();
+  let session: Session | null = null;
+  const stored = await device.load();
+  if (stored) session = sessionSchema.safeParse(JSON.parse(stored)).data ?? null;
+
+  const keep = async (next: Session | null) => {
+    await device.save(next && JSON.stringify(next));
+    session = next;
+  };
+  const changed = () => listeners.forEach((l) => l());
+  const client = syncClient<C>({
+    definition,
+    db,
+    onRefused,
+    onUpdate: changed,
+    open: async () => {
+      if (!session) throw new SignedOut();
+      // A refresh token works once, so the new one is kept before anything uses it.
+      if (session.expires < Date.now() + 60_000) await keep(await refreshed(config, session));
+      return connect(config.cloud, { authorization: `Bearer ${session.access}` });
+    },
+  });
+  if (session) client.start();
+
+  return {
+    state: (): SyncState => ({ signedIn: !!session, status: client.status(), waiting: client.waiting() }),
+    read: client.read,
+    /** Makes a change here at once, and sends it when possible. Throws if it isn't valid. */
+    change(change: C) {
+      if (!session) throw new Error('Sign in first.');
+      client.change(change);
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    /** Call when the device wakes, instead of waiting for the next try. */
+    wake: () => {
+      if (session) client.reconnect();
+    },
+    /** False when the person closed the browser. */
+    async signIn(): Promise<boolean> {
+      const next = await signIn(config, device);
+      if (!next) return false;
+      client.stop();
+      if (session?.user !== next.user) client.forget(); // never mix two people's data
+      await keep(next);
+      client.start();
+      return true;
+    },
+    /** Stops syncing until the app opens it again. Nothing is lost. */
+    close: () => client.stop(),
+    /** Empties this device. Check `state().waiting` first: unsent changes are lost. */
+    async signOut() {
+      client.stop();
+      await keep(null);
+      client.forget();
+      changed();
+    },
+  };
+}
+export type SyncAccount<C extends { id: string }> = Awaited<ReturnType<typeof syncAccount<C>>>;

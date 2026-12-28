@@ -1,0 +1,94 @@
+{
+  "name": "tidesync",
+  "version": "0.1.0",
+  "description": "Live, offline-first sync between a person's devices, with browser sign-in. SQLite on every device, one Cloudflare Durable Object per account.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vincentvella/tidesync.git"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "bin": {
+    "tidesync-migrations": "./dist/migrations.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./cloudflare": {
+      "types": "./dist/cloudflare.d.ts",
+      "default": "./dist/cloudflare.js"
+    },
+    "./expo": {
+      "types": "./dist/expo.d.ts",
+      "default": "./dist/expo.js"
+    },
+    "./bun": {
+      "types": "./dist/bun.d.ts",
+      "default": "./dist/bun.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "build": "tsc && tsc -p tsconfig.cloudflare.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.cloudflare.json && tsc -p test && tsc -p test/tsconfig.worker.json",
+    "prepublishOnly": "bun test && bun run build",
+    "test:schema": "drizzle-kit generate --dialect sqlite --schema test/app.ts --out test/migrations && bun src/migrations.ts test/migrations test/migrations.gen.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "expo": "~58.0.26",
+    "expo-crypto": "~58.0.9",
+    "expo-secure-store": "~58.0.3",
+    "expo-sqlite": "~58.0.18",
+    "expo-web-browser": "~58.1.0",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "typescript": "^7",
+    "wrangler": "^4.177.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "drizzle-orm": ">=0.45 <1",
+    "zod": "^4",
+    "expo-crypto": "*",
+    "expo-secure-store": "*",
+    "expo-sqlite": "*",
+    "expo-web-browser": "*",
+    "react": ">=18",
+    "react-native": "*"
+  },
+  "peerDependenciesMeta": {
+    "expo-crypto": {
+      "optional": true
+    },
+    "expo-secure-store": {
+      "optional": true
+    },
+    "expo-sqlite": {
+      "optional": true
+    },
+    "expo-web-browser": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    }
+  }
+}

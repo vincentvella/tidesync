@@ -1,0 +1,134 @@
+# tidesync
+
+Live, offline-first sync between one person's devices, with browser sign-in.
+
+Every device keeps its own SQLite database and works on it first. When it's online, changes go to a small database in the cloud, one per account, and straight on to the person's other devices. Runs on [Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/), with [Drizzle](https://orm.drizzle.team) tables and [Zod](https://zod.dev) checking every message.
+
+> **Early.** Tested with a local cloud and a stand-in sign-in service. Not yet run against real Clerk or a deployed Worker.
+
+It works in Expo apps (development builds) and Bun processes, such as a desktop app's local server. It doesn't work in web pages, because browsers can't send the sign-in header it uses.
+
+## Install
+
+```sh
+bun add tidesync drizzle-orm zod
+bun add -d drizzle-kit wrangler @cloudflare/workers-types
+bunx expo install expo-sqlite expo-crypto expo-secure-store expo-web-browser # Expo only
+```
+
+## 1. Say what syncs
+
+One file, shared by your apps and your cloud:
+
+```ts
+// sync/definition.ts
+import { eq, sql } from 'drizzle-orm';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { defineSync } from 'tidesync';
+import { z } from 'zod';
+
+export const parts = sqliteTable('parts', { id: text().primaryKey(), name: text().notNull(), quantity: integer().notNull() });
+
+const change = z.discriminatedUnion('type', [
+  z.object({ id: z.uuid(), type: z.literal('add'), partId: z.uuid(), name: z.string().min(1), quantity: z.int().min(0) }),
+  z.object({ id: z.uuid(), type: z.literal('adjust'), partId: z.uuid(), by: z.int() }),
+]);
+export type Change = z.infer<typeof change>;
+
+export const definition = defineSync<Change>({
+  protocol: 1,
+  change,
+  tables: [parts],
+  apply(db, c) {
+    switch (c.type) {
+      case 'add':
+        return void db.insert(parts).values({ id: c.partId, name: c.name, quantity: c.quantity }).run();
+      case 'adjust':
+        return void db.update(parts).set({ quantity: sql`max(0, ${parts.quantity} + ${c.by})` }).where(eq(parts.id, c.partId)).run();
+      default:
+        return c satisfies never; // a new kind of change that isn't handled doesn't compile
+    }
+  },
+});
+```
+
+Rules that keep every device the same:
+
+- **Send changes, not totals.** `by: -2`, not `quantity: 18`, or one device's edit overwrites another's.
+- **Make ids on the device**, with a UUID for each change and each row. Never use autoincrement.
+- **`apply` depends only on its arguments.** No clock and no random values. Put them in the change.
+- **Ignore what's already gone.** Another device may have deleted the row. Throwing refuses the change.
+
+Then make the migrations, again after every table change:
+
+```sh
+drizzle-kit generate --dialect sqlite --schema sync/definition.ts --out sync/migrations
+tidesync-migrations sync/migrations sync/migrations.gen.ts
+```
+
+## 2. The cloud
+
+```ts
+import { syncObject, syncRequest } from 'tidesync/cloudflare';
+import { definition } from '../sync/definition';
+import migrations from '../sync/migrations.gen';
+
+export class Account extends syncObject(definition, migrations) {}
+
+export default {
+  fetch: (req, env) => syncRequest(req, { issuer: env.ISSUER, accounts: env.ACCOUNTS }),
+} satisfies ExportedHandler<{ ACCOUNTS: DurableObjectNamespace<Account>; ISSUER: string }>;
+```
+
+```jsonc
+// wrangler.jsonc
+"durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "Account" }] },
+"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account"] }],
+"vars": { "ISSUER": "https://clerk.example.com" }
+```
+
+## 3. The devices
+
+```tsx
+// Expo
+import { openSync, useSync } from 'tidesync/expo';
+
+const account = await openSync({ definition, migrations, scheme: 'myapp', config: { cloud, issuer, clientId } });
+
+const allParts = (db: SyncDb) => db.select().from(parts).all(); // SyncDb is a type from 'tidesync'
+const { signedIn, status, waiting, data } = useSync(account, allParts);
+account.change({ id: Crypto.randomUUID(), type: 'adjust', partId, by: -2 });
+```
+
+```ts
+// Bun
+import { openSync } from 'tidesync/bun';
+
+const account = await openSync({ definition, migrationsFolder, database: 'sync.db', service: 'com.example.app', config });
+```
+
+Both give you `signIn()`, `signOut()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
+
+Read through `read` or `useSync`, not the database directly: they include changes that haven't reached the cloud yet. Signing out empties the device, so warn people first if `waiting` isn't 0.
+
+## Sign-in
+
+Uses OAuth with PKCE through the system browser, so there is no secret in your app. It's written for [Clerk](https://clerk.com), and needs a service with `/oauth/authorize`, `/oauth/token` and `/oauth/userinfo` that gives refresh tokens.
+
+In Clerk, add an OAuth application with **Public** and **Require PKCE** on, and these redirect addresses:
+
+- Expo: `<your scheme>://signed-in`
+- Bun: `http://127.0.0.1/callback`
+
+`issuer` is the Frontend API address and `clientId` is the OAuth application's client ID. Use a separate Clerk app for each project, so their users stay apart.
+
+For tests and local runs, `fakeSignIn()` from `tidesync/testing` stands in for all of this.
+
+## Changing it later
+
+Older builds stay in use. They stop syncing if they meet a kind of change they don't know, and pick up again once updated. Raise `protocol` when an older build would misread a change: those devices then show `outdated` and keep their unsent changes until they update.
+
+## Limits
+
+- Each account's full history is kept, and a new device replays all of it.
+- A connected device stays connected after its access is revoked, until it next reconnects.
