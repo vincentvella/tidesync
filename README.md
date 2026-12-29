@@ -11,7 +11,7 @@ Every device keeps its own SQLite database and works on it first. When it's onli
 3. Every device applies the numbered changes in order, so they all end up the same.
 4. A device that was away says the last number it saw and gets everything after it.
 
-[`docs/index.html`](docs/index.html) goes deeper, with a working model to play with. Open it in a browser.
+[How tidesync works](https://vincentvella.github.io/tidesync/) goes deeper, with a working model to play with.
 
 > **Early.** Tested with a local cloud and a stand-in sign-in service. Not yet run against real Clerk or a deployed Worker.
 
