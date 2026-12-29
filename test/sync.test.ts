@@ -78,6 +78,20 @@ test('a change sent twice counts once, and a long history arrives whole', async 
   raw.close();
 });
 
+test('many changes given together arrive in order, and one bad one stops them all', async () => {
+  const [phone, mac] = [device('max'), device('max')];
+  const part = add('Bolt', 0);
+  phone.change(part, ...Array.from({ length: 1000 }, () => adjust(part, 1)));
+  expect(phone.waiting()).toBe(1001);
+  expect(() => phone.change(adjust(part, 1), adjust(part, 0.5))).toThrow();
+  expect(phone.waiting()).toBe(1001);
+  phone.start();
+  mac.start();
+  await until(() => phone.waiting() === 0 && mac.counts().Bolt === 1000);
+  phone.stop();
+  mac.stop();
+});
+
 test('an impossible change is refused without blocking the ones after it', async () => {
   const [a, b] = [device('eve'), device('eve')];
   a.change(add('Fan', 1));

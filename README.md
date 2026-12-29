@@ -134,6 +134,8 @@ const account = await openSync({ definition, migrationsFolder, database: 'sync.d
 
 Both give you `signIn()`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
 
+`change` takes several changes at once, all or none, which is much faster than one at a time for a first upload.
+
 Read through `read` or `useSync`, not the database directly: they include changes that haven't reached the cloud yet. Signing out empties the device, so warn people first if `waiting` isn't 0. `deleteAccount()` also erases the person and their data from the cloud and Clerk, and signs out their other devices. If it throws, this device is unchanged.
 
 ## Sign-in

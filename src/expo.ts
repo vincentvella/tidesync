@@ -42,7 +42,8 @@ export async function openSync<C extends { id: string }>({ migrations, scheme, d
         return result.type === 'success' ? { returnTo, url: result.url } : null;
       },
       load: () => SecureStore.getItemAsync(key),
-      save: (value) => (value ? SecureStore.setItemAsync(key, value) : SecureStore.deleteItemAsync(key)),
+      // Renewals can happen while the phone is locked, and a login copied to a new phone by a backup would sign one of the two out.
+      save: (value) => (value ? SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY }) : SecureStore.deleteItemAsync(key)),
     },
   });
   AppState.addEventListener('change', (state) => {

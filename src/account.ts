@@ -69,10 +69,10 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
   return {
     state: (): SyncState => ({ signedIn: !!session, user: session?.user ?? null, status: client.status(), waiting: client.waiting() }),
     read: client.read,
-    /** Makes a change here at once, and sends it when possible. Throws if it isn't valid. */
-    change(change: C) {
+    /** Makes changes here at once, and sends them when possible. Throws if one isn't valid, and then makes none. Give many together: one at a time is slow. */
+    change(...changes: C[]) {
       if (!session) throw new Error('Sign in first.');
-      client.change(change);
+      client.change(...changes);
     },
     subscribe(listener: () => void) {
       listeners.add(listener);

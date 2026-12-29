@@ -42,6 +42,9 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     onUpdate();
   };
   const send = (message: FromDevice<C>) => socket?.send(JSON.stringify(message));
+  const push = (changes: C[]) => {
+    for (let i = 0; i < changes.length; i += PUSH_LIMIT) send({ type: 'push', changes: changes.slice(i, i + PUSH_LIMIT) });
+  };
   const since = () => seen(db, definition.protocol) ?? 0;
   const clear = (tx: SyncDb) => {
     for (const table of [...definition.tables, cursor]) tx.delete(table).run();
@@ -101,9 +104,7 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
         db.transaction(renew);
         failures = 0;
         set('live');
-        const changes = waiting();
-        for (let i = 0; i < changes.length; i += PUSH_LIMIT) send({ type: 'push', changes: changes.slice(i, i + PUSH_LIMIT) });
-        return;
+        return push(waiting());
       }
       default:
         return message satisfies never;
@@ -198,13 +199,14 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     /** Reads the tables with this device's own unconfirmed changes included. Only for reading: whatever it writes is undone. */
     read: <T>(query: (db: SyncDb) => T): T => (waiting().length ? ahead(query) : query(db)),
     waiting: () => waiting().length,
-    /** Kept here first, so it survives being offline or closed. */
-    change(input: C) {
-      const change = definition.change.parse(input);
-      if (waiting().some((w) => w.id === change.id)) return; // the same change again, after a crash
-      ahead((tx) => definition.apply(tx, change)); // throws here, where the person can be told, rather than later
-      db.insert(pending).values({ id: change.id, change }).run();
-      if (status === 'live') send({ type: 'push', changes: [change] });
+    /** Kept here first, so they survive being offline or closed. All of them or, if one isn't valid, none. */
+    change(...inputs: C[]) {
+      const known = new Set(waiting().map((w) => w.id)); // the same change again, after a crash
+      const changes = inputs.map((input) => definition.change.parse(input)).filter((c) => !known.has(c.id));
+      if (!changes.length) return;
+      ahead((tx) => changes.forEach((c) => definition.apply(tx, c))); // throws here, where the person can be told, rather than later
+      db.transaction((tx) => changes.forEach((change) => tx.insert(pending).values({ id: change.id, change }).run()));
+      if (status === 'live') push(changes);
       onUpdate();
     },
     /** Empties this device, unsent changes included. */
