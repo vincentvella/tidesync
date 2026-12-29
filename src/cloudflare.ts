@@ -3,11 +3,14 @@ import { DurableObject } from 'cloudflare:workers';
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { z } from 'zod';
 
 import { CLOSED, createLog, dropped, history, log, messages, PING, PONG, seen, setSeen, type FromCloud, type Logged } from './core.js';
 import type { Definition } from './index.js';
 
 const PAGE = 500;
+/** From the Worker to an account: which device login is asking. */
+const LOGIN = 'tidesync-login';
 type Migrations = Parameters<typeof migrate>[1];
 
 /** The base class for an app's Durable Object: `export class Account extends syncObject(definition, migrations) {}`. */
@@ -23,6 +26,7 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
       void ctx.blockConcurrencyWhile(async () => {
         await migrate(this.db, migrations);
         createLog(this.db);
+        this.db.run(sql`create table if not exists _sync_logins (id text primary key not null, made integer not null)`);
         this.rebuild();
       });
     }
@@ -43,6 +47,16 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
     }
 
     override async fetch(req: Request): Promise<Response> {
+      const login = req.headers.get(LOGIN);
+      if (req.method === 'POST') {
+        if (this.erased) return new Response('Try again', { status: 503 });
+        this.db.run(sql`insert into _sync_logins (id, made) values (${login}, ${Date.now()})`);
+        return new Response(null, { status: 204 });
+      }
+      // Logins go with the account, so one from before it was deleted is refused.
+      const known = login === null || (!this.erased && this.db.all(sql`select 1 from _sync_logins where id = ${login}`).length > 0);
+      if (req.method === 'GET' && !req.headers.has('upgrade')) return new Response(null, { status: known ? 204 : 401 });
+      if (!known) return signedOut();
       if (req.method === 'DELETE') {
         this.erased = true;
         for (const ws of this.ctx.getWebSockets()) ws.close(CLOSED.signedOut, 'This account was deleted');
@@ -143,6 +157,64 @@ async function whoIs(token: string, issuer: string): Promise<string | null> {
   return typeof sub === 'string' && sub ? sub : null;
 }
 
+const base64url = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+const unbase64url = (text: string) => Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+
+const claims = z.object({ iss: z.string(), sub: z.string().min(1), sid: z.string().min(1), exp: z.number(), nbf: z.number().optional(), sts: z.string().optional() });
+/** Whose Clerk session token this is; null when it isn't valid. Only session tokens have `sid`, so an OAuth token can't pass for one. */
+async function whoseSession(token: string, issuer: string): Promise<string | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  let header, claimed;
+  try {
+    const read = (part: string) => JSON.parse(new TextDecoder().decode(unbase64url(part)));
+    header = z.object({ alg: z.literal('RS256'), kid: z.string() }).parse(read(parts[0]!));
+    claimed = claims.parse(read(parts[1]!));
+    unbase64url(parts[2]!);
+  } catch {
+    return null;
+  }
+  const now = Date.now() / 1000;
+  const slack = 10; // seconds the two clocks may differ
+  if (claimed.iss !== issuer || claimed.exp < now - slack || (claimed.nbf ?? 0) > now + slack || claimed.sts === 'pending') return null;
+  const res = await fetch(`${issuer}/.well-known/jwks.json`);
+  if (!res.ok) throw new Error(`The sign-in service answered ${res.status}`);
+  const { keys } = await res.json<{ keys: (JsonWebKey & { kid?: string })[] }>();
+  const jwk = keys.find((k) => k.kid === header.kid);
+  if (!jwk) return null;
+  const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const key = await crypto.subtle.importKey('jwk', jwk, algorithm, false, ['verify']);
+  const genuine = await crypto.subtle.verify(algorithm.name, key, unbase64url(parts[2]!), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+  return genuine ? claimed.sub : null;
+}
+
+// A device login is `tide.<user>.<id>.<signature>`. The signature is checked first, so a made-up login never creates an account's database.
+const loginKey = (secret: string) => crypto.subtle.importKey('raw', new TextEncoder().encode(`tidesync device login ${secret}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+const signed = (user: string, id: string) => new TextEncoder().encode(JSON.stringify([user, id]));
+async function deviceLogin(token: string, secret: string): Promise<{ user: string; id: string } | null> {
+  const [, name, id, signature, ...more] = token.split('.');
+  if (!name || !id || !signature || more.length) return null;
+  try {
+    const user = new TextDecoder().decode(unbase64url(name));
+    return (await crypto.subtle.verify('HMAC', await loginKey(secret), unbase64url(signature), signed(user, id))) ? { user, id } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Swaps a Clerk session token, which lasts a minute, for a login that lasts until the account is deleted. */
+async function giveLogin(token: string, { issuer, accounts, loginSecret }: Options): Promise<Response> {
+  if (!loginSecret) return new Response('Device logins are not set up', { status: 501 });
+  const user = await whoseSession(token, issuer);
+  if (!user) return new Response('Sign in again', { status: 401 });
+  const id = crypto.randomUUID();
+  const saved = await accounts.getByName(user).fetch(new Request('https://account/', { method: 'POST', headers: { [LOGIN]: id } }));
+  if (!saved.ok) return saved;
+  const signature = await crypto.subtle.sign('HMAC', await loginKey(loginSecret), signed(user, id));
+  const login = `tide.${base64url(new TextEncoder().encode(user).buffer as ArrayBuffer)}.${id}.${base64url(signature)}`;
+  return Response.json({ user, login });
+}
+
 type Options = {
   /** The sign-in service, e.g. https://clerk.example.com. Its users own the data, so never point a deployment at another one. */
   issuer: string;
@@ -150,6 +222,8 @@ type Options = {
   accounts: { getByName: (user: string) => { fetch: (req: Request) => Promise<Response> } };
   /** Lets people delete their account: removes this person from the sign-in service, or throws. Their data here goes too. See `deleteClerkUser`. */
   deleteUser?: (user: string) => Promise<void>;
+  /** For `signInWith`: any long random Worker secret. Changing it signs everyone out. */
+  loginSecret?: string;
 };
 
 /** For `deleteUser`. The secret key belongs in a Worker secret, never in an app. */
@@ -189,11 +263,21 @@ function signedOut(): Response {
 /** Checks who is asking and connects them to their own account. Call it from a Worker's fetch, on whichever path the devices use. */
 export async function syncRequest(req: Request, options: Options): Promise<Response> {
   const token = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
-  if (req.method === 'DELETE') {
-    const user = await whoIs(token, options.issuer);
-    return user ? deleteAccount(req, user, options) : new Response('Sign in again', { status: 401 });
-  }
-  if (req.headers.get('upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
-  const user = await whoIs(token, options.issuer);
-  return user ? options.accounts.getByName(user).fetch(req) : signedOut();
+  if (req.method === 'POST') return giveLogin(token, options);
+  const deleting = req.method === 'DELETE';
+  if (!deleting && req.headers.get('upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
+
+  const headers = new Headers(req.headers);
+  headers.delete(LOGIN); // only this Worker may say it
+  let user: string | null;
+  if (token.startsWith('tide.')) {
+    const login = options.loginSecret ? await deviceLogin(token, options.loginSecret) : null;
+    user = login?.user ?? null;
+    if (login) headers.set(LOGIN, login.id);
+  } else user = await whoIs(token, options.issuer);
+
+  if (!deleting) return user ? options.accounts.getByName(user).fetch(new Request(req, { headers })) : signedOut();
+  const login = headers.get(LOGIN);
+  if (user && login && !(await options.accounts.getByName(user).fetch(new Request('https://account/', { headers: { [LOGIN]: login } }))).ok) user = null;
+  return user ? deleteAccount(req, user, options) : new Response('Sign in again', { status: 401 });
 }

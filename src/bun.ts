@@ -54,7 +54,7 @@ type Options<C extends { id: string }> = AccountOptions<C> & {
 export async function openSync<C extends { id: string }>({ database, migrationsFolder, service, open = (url) => void Bun.spawn([...COMMAND, url]), vault, ...options }: Options<C>) {
   const db = drizzle(new Database(database, { create: true }));
   migrate(db, { migrationsFolder });
-  const secret = { service, name: `${options.config.issuer} ${database}` };
+  const secret = { service, name: `${options.config.issuer ?? options.config.cloud} ${database}` };
   const account = await syncAccount<C>({
     ...options,
     db,

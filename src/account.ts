@@ -2,15 +2,16 @@
 import { syncClient, type SyncStatus } from './client.js';
 import type { SyncDb } from './core.js';
 import type { Definition } from './index.js';
-import { refreshed, request, sessionSchema, signIn, SignedOut, type Device, type Session } from './sign-in.js';
+import { deviceSession, refreshed, request, sessionSchema, signIn, SignedOut, type Device, type Session, type SignInConfig } from './sign-in.js';
 
 /** None of these are secret. */
 export type SyncConfig = {
   /** The Worker's address, e.g. wss://sync.example.com. */
   cloud: string;
-  /** The sign-in service, e.g. Clerk's Frontend API address, without a trailing slash. */
-  issuer: string;
-  clientId: string;
+  /** For `signIn`: the sign-in service, e.g. Clerk's Frontend API address, without a trailing slash. */
+  issuer?: string;
+  /** For `signIn`. */
+  clientId?: string;
 };
 export type SyncState = { signedIn: boolean; /** Whose data this is: the sign-in service's id for them. */ user: string | null; status: SyncStatus; /** Changes not sent yet. */ waiting: number };
 
@@ -27,6 +28,11 @@ type Options<C extends { id: string }> = AccountOptions<C> & {
 };
 
 export async function syncAccount<C extends { id: string }>({ definition, db, config, device, connect, onRefused }: Options<C>) {
+  const browser = (): SignInConfig => {
+    const { issuer, clientId } = config;
+    if (!issuer || !clientId) throw new Error('Signing in through the browser needs an issuer and a clientId.');
+    return { issuer, clientId };
+  };
   const listeners = new Set<() => void>();
   let session: Session | null = null;
   const stored = await device.load();
@@ -40,7 +46,7 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
   let renewing: Promise<void> | undefined;
   const renew = (from: Session) =>
     (renewing ??= (async () => {
-      const next = await refreshed(config, from);
+      const next = await refreshed(browser(), from);
       if (session === from) await keep(next); // unless they signed out meanwhile
     })().finally(() => (renewing = undefined)));
   const bearer = async () => {
@@ -66,6 +72,16 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     changed();
   };
 
+  const enter = async (next: Session) => {
+    client.stop();
+    if (session?.user !== next.user) {
+      await keep(null); // so nobody can read the emptied tables as still being the last person's
+      client.forget(); // never mix two people's data
+    }
+    await keep(next);
+    client.start();
+  };
+
   return {
     state: (): SyncState => ({ signedIn: !!session, user: session?.user ?? null, status: client.status(), waiting: client.waiting() }),
     read: client.read,
@@ -84,16 +100,14 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     },
     /** False when the person closed the browser. */
     async signIn(): Promise<boolean> {
-      const next = await signIn(config, device);
+      const next = await signIn(browser(), device);
       if (!next) return false;
-      client.stop();
-      if (session?.user !== next.user) {
-        await keep(null); // so nobody can read the emptied tables as still being the last person's
-        client.forget(); // never mix two people's data
-      }
-      await keep(next);
-      client.start();
+      await enter(next);
       return true;
+    },
+    /** For an app with its own sign-in screens: takes a Clerk session token, which is only needed this once. The cloud needs a `loginSecret`. */
+    async signInWith(token: string): Promise<void> {
+      await enter(await deviceSession(config.cloud, token));
     },
     /** Stops syncing until the app opens it again. Nothing is lost. */
     close: () => client.stop(),

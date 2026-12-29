@@ -1,7 +1,7 @@
 // Signing in through the browser: OAuth with PKCE, which Clerk offers to apps that can't keep a secret.
 import { z } from 'zod';
 
-import type { SyncConfig } from './account.js';
+export type SignInConfig = { issuer: string; clientId: string };
 
 const tokensSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive() });
 export const sessionSchema = z.object({ user: z.string().min(1), access: z.string(), refresh: z.string(), expires: z.number() });
@@ -33,7 +33,17 @@ export async function request(url: string, init: RequestInit) {
   }
 }
 
-async function requestTokens({ issuer, clientId }: SyncConfig, fields: Record<string, string>) {
+const loginSchema = z.object({ user: z.string().min(1), login: z.string().min(1) });
+/** Swaps a Clerk session token for a login of this device's own, which never needs renewing. */
+export async function deviceSession(cloud: string, token: string): Promise<Session> {
+  const res = await request(cloud.replace(/^ws/, 'http'), { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+  if (res.status === 401) throw new SignedOut('That sign-in is no longer valid. Sign in again.');
+  if (!res.ok) throw new Error(`The sign-in could not be finished (${res.status}). Try again.`);
+  const { user, login } = loginSchema.parse(await res.json());
+  return { user, access: login, refresh: '', expires: Number.MAX_SAFE_INTEGER };
+}
+
+async function requestTokens({ issuer, clientId }: SignInConfig, fields: Record<string, string>) {
   const res = await request(`${issuer}/oauth/token`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -46,7 +56,7 @@ async function requestTokens({ issuer, clientId }: SyncConfig, fields: Record<st
 }
 
 /** Null when the person closed the browser. */
-export async function signIn(config: SyncConfig, device: Device): Promise<Session | null> {
+export async function signIn(config: SignInConfig, device: Device): Promise<Session | null> {
   const verifier = device.uuid() + device.uuid();
   const state = device.uuid();
   const challenge = (await device.sha256(verifier)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -65,7 +75,7 @@ export async function signIn(config: SyncConfig, device: Device): Promise<Sessio
   return { ...tokens, user: z.object({ sub: z.string().min(1) }).parse(await res.json()).sub };
 }
 
-export const refreshed = async (config: SyncConfig, session: Session): Promise<Session> => ({
+export const refreshed = async (config: SignInConfig, session: Session): Promise<Session> => ({
   ...session,
   ...(await requestTokens(config, { grant_type: 'refresh_token', refresh_token: session.refresh })),
 });

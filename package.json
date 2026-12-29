@@ -1,7 +1,7 @@
 {
   "name": "tidesync",
-  "version": "0.2.0",
-  "description": "Live, offline-first sync between a person's devices, with browser sign-in. SQLite on every device, one Cloudflare Durable Object per account.",
+  "version": "0.3.0",
+  "description": "Live, offline-first sync between a person's devices, with Clerk sign-in. SQLite on every device, one Cloudflare Durable Object per account.",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -1,6 +1,6 @@
 # tidesync
 
-Live, offline-first sync between one person's devices, with browser sign-in.
+Live, offline-first sync between one person's devices, with sign-in through the browser or your own screens.
 
 Every device keeps its own SQLite database and works on it first. When it's online, changes go to a small database in the cloud, one per account, and straight on to the person's other devices. Runs on [Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/), with [Drizzle](https://orm.drizzle.team) tables and [Zod](https://zod.dev) checking every message.
 
@@ -132,13 +132,17 @@ import { openSync } from 'tidesync/bun';
 const account = await openSync({ definition, migrationsFolder, database: 'sync.db', service: 'com.example.app', config });
 ```
 
-Both give you `signIn()`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
+Both give you `signIn()`, `signInWith(token)`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
 
 `change` takes several changes at once, all or none, which is much faster than one at a time for a first upload.
 
 Read through `read` or `useSync`, not the database directly: they include changes that haven't reached the cloud yet. Signing out empties the device, so warn people first if `waiting` isn't 0. `deleteAccount()` also erases the person and their data from the cloud and Clerk, and signs out their other devices. If it throws, this device is unchanged.
 
 ## Sign-in
+
+There are two ways. Both need a separate Clerk app for each project, so their users stay apart.
+
+### Through the browser: `signIn()`
 
 Uses OAuth with PKCE through the system browser, so there is no secret in your app. It's written for [Clerk](https://clerk.com), and needs a service with `/oauth/authorize`, `/oauth/token` and `/oauth/userinfo` that gives refresh tokens.
 
@@ -147,9 +151,25 @@ In Clerk, add an OAuth application with **Public** and **Require PKCE** on, and 
 - Expo: `<your scheme>://signed-in`
 - Bun: `http://127.0.0.1/callback`
 
-`issuer` is the Frontend API address and `clientId` is the OAuth application's client ID. Use a separate Clerk app for each project, so their users stay apart.
+`issuer` is the Frontend API address and `clientId` is the OAuth application's client ID.
 
-For tests and local runs, `fakeSignIn()` from `tidesync/testing` stands in for all of this.
+### With your own screens: `signInWith(token)`
+
+Sign the person in with Clerk's own library, such as `@clerk/expo`, then hand over its session token once:
+
+```ts
+await account.signInWith(await session.getToken());
+```
+
+The cloud checks the token and gives the device a login of its own, so Clerk isn't needed again and its session limit (7 days on the free plan) doesn't sign anyone out. `config` then needs only `cloud`. Turn on the Native API in Clerk, and pass a long random Worker secret:
+
+```ts
+syncRequest(req, { issuer: env.ISSUER, accounts: env.ACCOUNTS, loginSecret: env.LOGIN_SECRET });
+```
+
+A device login lasts until `deleteAccount()`, or until you change `loginSecret`, which signs everyone out. Removing or banning someone in Clerk's dashboard doesn't end it, and signing out only forgets it on that device.
+
+For tests and local runs, `fakeSignIn()` from `tidesync/testing` stands in for Clerk. Its `sessionFor(user)` gives a session token.
 
 ## Changing it later
 

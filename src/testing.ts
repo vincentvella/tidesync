@@ -10,6 +10,7 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
     refresh.set(r, user);
     return { access_token: a, refresh_token: r, expires_in: server.lifetime, token_type: 'bearer' };
   };
+  const keys = crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
   const http = Bun.serve({
     hostname: '127.0.0.1',
     port,
@@ -49,6 +50,10 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
           return Response.json({ deleted: true });
         },
       },
+      '/.well-known/jwks.json': async () => {
+        if (server.down) return new Response(null, { status: 503 });
+        return Response.json({ keys: [{ ...(await crypto.subtle.exportKey('jwk', (await keys).publicKey)), kid: 'fake' }] });
+      },
       '/oauth/userinfo': (req) => {
         if (server.down) return new Response(null, { status: 503 });
         const user = access.get(req.headers.get('authorization')?.replace('Bearer ', '') ?? '');
@@ -56,7 +61,12 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
       },
     },
   });
-  const server = { /** Give this as the issuer. */ url: `http://127.0.0.1:${http.port}`, lifetime: 3600, /** Answers 503 to everything but the sign-in page. */ down: false, /** Waits this long before giving out tokens. */ delay: 0, tokenFor: (user: string) => issue(user).access_token, revoke: () => (access.clear(), refresh.clear()), stop: () => http.stop(true) };
+  const server = { /** Give this as the issuer. */ url: `http://127.0.0.1:${http.port}`, lifetime: 3600, /** Answers 503 to everything but the sign-in page. */ down: false, /** Waits this long before giving out tokens. */ delay: 0, tokenFor: (user: string) => issue(user).access_token, /** A session token like the one Clerk's own SDKs give, for `signInWith`. */ sessionFor: async (user: string, claims: object = {}) => {
+    const now = Math.floor(Date.now() / 1000);
+    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const text = `${part({ alg: 'RS256', kid: 'fake', typ: 'JWT' })}.${part({ iss: server.url, sub: user, sid: 'sess_fake', iat: now, nbf: now - 10, exp: now + 60, ...claims })}`;
+    return `${text}.${Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', (await keys).privateKey, new TextEncoder().encode(text))).toString('base64url')}`;
+  }, revoke: () => (access.clear(), refresh.clear()), stop: () => http.stop(true) };
   return server;
 }
 
