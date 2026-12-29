@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How tidesync works</title>
+<meta name="claude:search" content="An architecture explainer for tidesync, an offline-first sync library for one person's devices. A working model lets you make changes on a phone and a desktop, take either offline and watch the changes get numbered and spread. Below it: the path of a change, reconnecting, sign-in, failures and limits. Styled like a survey map, with islands on pale sea.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--sea:light-dark(#bfe3ee,#0d1c24);--land:light-dark(#fbfbf2,#182c36);--ink:light-dark(#13242e,#e6f0ee);--soft:light-dark(#e4efe9,#223a45);--line:light-dark(#a8551b,#d08a55);--route:light-dark(#c40f72,#ff6db4)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--land);color:var(--ink);font:17px/1.55 Overpass,system-ui,sans-serif;overflow-x:clip}
+section,header,footer{padding:clamp(32px,5vw,64px) max(5vw,16px)}
+section>*,header>*,footer>*{max-width:1080px;margin-inline:auto}
+.sea{background:var(--sea)}
+h1{font-size:clamp(34px,6vw,52px);line-height:1.05;font-weight:800;margin-block:0 12px}
+h2{font-size:clamp(25px,3.4vw,32px);line-height:1.15;font-weight:800;margin-block:0 12px}
+h3{font-size:19px;line-height:1.3;font-weight:800;margin:0}
+p{margin-block:0 16px}
+section>p,header>p{max-width:1080px}section>p>span,header>p>span{display:block;max-width:66ch}
+code{font:.88em ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+a{color:var(--route)}
+img{display:block;width:100%;height:auto;border-radius:10px}
+.scroll{overflow-x:auto}.scroll img{min-width:680px}
+
+.model{display:grid;grid-template-columns:1fr 1fr;column-gap:clamp(12px,4vw,48px);margin-top:28px}
+.isle{background:var(--land);border:1.5px solid var(--line);border-radius:26px;padding:18px clamp(12px,2.4vw,24px)}
+#cloud{grid-column:1/-1}
+#log{list-style:none;margin:8px 0 0;padding:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:thin}
+#log li{flex:none;background:var(--soft);border-radius:8px;padding:6px 12px;font-size:15px}
+#log b{color:var(--route);margin-right:6px}
+.wire{height:64px;display:grid;place-items:center;position:relative;font-size:14px;font-weight:600}
+.wire::before{content:"";position:absolute;inset-block:0;left:50%;border-left:3px solid var(--route)}
+.wire.off::before{border-left-style:dashed;opacity:.45}
+.wire span{position:relative;background:var(--sea);padding:2px 8px;border-radius:6px}
+.big{font-size:clamp(48px,9vw,76px);line-height:1;font-weight:800;font-variant-numeric:tabular-nums;margin:8px 0 4px}
+.big small{font-size:17px;font-weight:600}
+dl{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin:0 0 14px;font-size:15px}
+dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+.wait{color:var(--route)}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+button{font:600 16px/1.2 Overpass,system-ui,sans-serif;color:var(--ink);background:var(--soft);border:1.5px solid var(--line);border-radius:12px;min-height:44px;padding:8px 14px;cursor:pointer}
+button:hover{background:var(--sea)}button:focus-visible,a:focus-visible{outline:3px solid var(--route);outline-offset:2px}
+.net[aria-pressed=true]{background:var(--ink);color:var(--land);border-color:var(--ink)}
+#said{min-height:3.1em;margin:18px auto 0;font-weight:600}
+
+ol.path{list-style:none;padding:0;margin:20px auto 0;display:grid;gap:0}
+.path li{display:grid;grid-template-columns:minmax(0,11fr) minmax(0,24fr);gap:4px 32px;padding:16px 0 16px 26px;border-left:3px solid var(--route);position:relative}
+.path li::before{content:"";position:absolute;left:-9.5px;top:20px;width:16px;height:16px;border-radius:50%;background:var(--bgc,var(--land));border:3px solid var(--route)}
+.sea .path li{--bgc:var(--sea)}
+.path p{margin:0}
+table{border-collapse:collapse;width:100%;margin-top:20px}
+th,td{text-align:left;vertical-align:top;padding:12px 16px 12px 0;border-top:1.5px solid var(--line)}
+thead th{border:0;font-size:15px}
+tbody th{font-weight:800;width:34%}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:32px}
+ul{padding-left:1.1em;margin-block:0}li+li{margin-top:8px}.path li+li,#log li+li{margin-top:0}
+@media(max-width:620px){.path li{grid-template-columns:1fr}th,td{padding-right:10px;font-size:16px}}
+</style>
+</head>
+<body>
+<header class="sea">
+  <h1>How tidesync works</h1>
+  <p><span>Every device has its own database and changes it first. The cloud puts all their changes in one order, and every device replays them in that order, so they all end up the same. Try it: this phone is offline and has used 2 LEDs.</span></p>
+
+  <div class="model" id="model">
+    <div class="isle" id="cloud"><h3>Cloud: every change, numbered</h3><ol id="log" tabindex="0" aria-label="Numbered changes"></ol></div>
+    <div class="wire" id="wire0"><span></span></div>
+    <div class="wire" id="wire1"><span></span></div>
+    <div class="isle" id="dev0"></div>
+    <div class="isle" id="dev1"></div>
+  </div>
+  <p id="said" role="status"></p>
+</header>
+
+<section>
+  <h2>Three parts, and only one of them is shared</h2>
+  <p><span>A phone app and a desktop app each hold a full copy of one person's data. The cloud is a Cloudflare Worker that connects each device to its owner's small database, a Durable Object. Different people's data is never in the same database.</span></p>
+  <div class="scroll" tabindex="0" role="group" aria-label="Architecture diagram"><img src="architecture.svg" width="1000" height="480" alt="Each device keeps your tables, the changes it hasn't sent yet and the last number it has seen. The cloud keeps every change in order and its own copy of your tables. Devices send new changes and receive numbered ones. A sign-in service tells the cloud whose token it was given."></div>
+</section>
+
+<section class="sea">
+  <h2>What happens to a change</h2>
+  <p><span>The app calls <code>account.change({ type: 'adjust', partId, by: -2 })</code>. It says what happened, not the new total, so edits made on two devices add up instead of overwriting each other.</span></p>
+  <ol class="path">
+    <li><h3>Checked and kept</h3><p>Zod checks its shape, and it's tried against the tables. If it can't work, <code>change()</code> throws while the person is still there to be told. Then it's written to the device's waiting list, so closing the app doesn't lose it.</p></li>
+    <li><h3>Shown at once</h3><p><code>account.read()</code> plays the waiting changes on top of the confirmed tables inside a transaction, runs your query, then undoes it. The screen never waits for the network.</p></li>
+    <li><h3>Numbered</h3><p>The cloud runs the same <code>apply</code> function on its own copy and gives the change the next number. Both happen in one step or neither does.</p></li>
+    <li><h3>Sent to every device</h3><p>Each device, including the one that made it, applies it in number order, remembers that number and takes it off the waiting list.</p></li>
+  </ol>
+</section>
+
+<section>
+  <h2>Coming back online</h2>
+  <p><span>A device only has to remember one number. Everything it missed is whatever came after it.</span></p>
+  <ol class="path">
+    <li><h3>“I've seen 41”</h3><p>The device says <code>hello</code> with its last number and its protocol version.</p></li>
+    <li><h3>42, 43, 44…</h3><p>The cloud sends everything newer, up to 500 changes in each message. A new device starts from 0 and gets it all.</p></li>
+    <li><h3>“Ready”</h3><p>The device is now <code>live</code>. It sends what it has waiting, and hears about every change from here on.</p></li>
+  </ol>
+</section>
+
+<section class="sea">
+  <h2>Signing in without a secret in the app</h2>
+  <ol class="path">
+    <li><h3>The browser asks who you are</h3><p>The app opens the sign-in page in the system browser, using OAuth with PKCE. The app only holds a public client ID.</p></li>
+    <li><h3>The keychain keeps the answer</h3><p>The sign-in tokens go in the device's keychain. They're renewed shortly before they run out, and each new one is saved before it's used.</p></li>
+    <li><h3>The Worker checks every connection</h3><p>It asks the sign-in service whose token this is, then opens that person's object by their ID. The device never says which account it wants.</p></li>
+  </ol>
+</section>
+
+<section>
+  <h2>When something goes wrong</h2>
+  <table>
+    <thead><tr><th scope="col">What happens</th><th scope="col">What tidesync does</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">A change is sent twice</th><td>Every change has its own UUID. The cloud recognises it and repeats its number without applying it again.</td></tr>
+      <tr><th scope="row">The cloud can't apply a change</th><td>It's refused, taken off the waiting list and undone on the device that made it. The app hears through <code>onRefused</code>.</td></tr>
+      <tr><th scope="row">The connection dies silently</th><td>The device pings every 20 seconds. With no answer it reconnects, waiting longer after each failed try, up to 30 seconds.</td></tr>
+      <tr><th scope="row">An old app meets a new kind of change</th><td>It stops at that point and shows <code>outdated</code>. After an update it carries on from the same number.</td></tr>
+      <tr><th scope="row">An app is newer than the cloud</th><td>It shows <code>failed</code> and keeps its changes. Deploy the cloud first and this never comes up.</td></tr>
+      <tr><th scope="row">The rules in <code>apply</code> change</th><td>Raise <code>protocol</code>. The cloud and updated devices rebuild their tables from the numbered history.</td></tr>
+      <tr><th scope="row">Someone else signs in</th><td>The device is emptied before the new person's data arrives.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="sea">
+  <h2>Adding it to an app that already has a database</h2>
+  <p><span>Scrapbin, an electronics inventory, was the first app to do this. Its screens still read and write the database they always had. A small layer keeps that database and tidesync's tables the same.</span></p>
+  <ol class="path">
+    <li><h3>Remember what matched</h3><p>A third table holds each row as it last was in both places.</p></li>
+    <li><h3>Send what differs</h3><p>Anything that no longer matches was changed on this device. A count that went from 10 to 7 is sent as −3.</p></li>
+    <li><h3>Then copy the rest in</h3><p>Only while <code>live</code>. A copy that's still loading looks the same as one where everything was deleted.</p></li>
+  </ol>
+</section>
+
+<section>
+  <div class="two">
+    <div><h2>What it's for</h2><ul><li>One person's records, on all their devices</li><li>Expo development builds and Bun processes</li><li>Apps that must work with no connection</li></ul></div>
+    <div><h2>What it doesn't do yet</h2><ul><li>Share data between people</li><li>Sync files or photos</li><li>Run in web pages, which can't send its sign-in header</li><li>Shorten history: a new device replays all of it</li><li>Prove itself in production: so far it has only run against a local cloud and a stand-in sign-in service</li></ul></div>
+  </div>
+</section>
+<footer class="sea"><p style="margin-bottom:0"><a href="https://github.com/vincentvella/tidesync">tidesync on GitHub</a> has the setup steps and the code.</p></footer>
+
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const signed = (n) => (n < 0 ? '−' : '+') + Math.abs(n);
+  const log = [{ id: 1, by: 10, from: 'Desktop' }, { id: 2, by: 5, from: 'Phone' }, { id: 3, by: 4, from: 'Desktop' }];
+  const devices = [
+    { name: 'Phone', online: false, seen: 2, waiting: [{ id: 4, by: -2 }] },
+    { name: 'Desktop', online: true, seen: 3, waiting: [] },
+  ];
+  let next = 5;
+  const total = (list) => list.reduce((n, c) => n + c.by, 0);
+  const confirmed = (d) => total(log.slice(0, d.seen));
+
+  devices.forEach((d, i) => {
+    $('dev' + i).innerHTML = `<h3>${d.name}</h3>
+      <p class="big"><span id="n${i}"></span> <small>LEDs</small></p>
+      <dl><dt>Confirmed</dt><dd id="c${i}"></dd><dt>Waiting to send</dt><dd id="w${i}" class="wait"></dd><dt>Last seen</dt><dd id="s${i}"></dd></dl>
+      <div class="row"><button id="use${i}">Use 1</button><button id="add${i}">Add 3</button><button id="net${i}" class="net"></button></div>`;
+    $('use' + i).onclick = () => change(d, -1);
+    $('add' + i).onclick = () => change(d, 3);
+    $('net' + i).onclick = () => {
+      d.online = !d.online;
+      say(d.online ? `${d.name} is back. It asks for everything after number ${d.seen}, then sends what it has waiting.` : `${d.name} is offline. It still works; its changes wait here.`);
+      draw();
+      if (d.online) setTimeout(() => sync(d), 900);
+    };
+  });
+
+  const say = (text) => ($('said').textContent = text);
+  function change(d, by) {
+    d.waiting.push({ id: next++, by });
+    say(d.online ? `${d.name} shows ${signed(by)} at once, and sends it.` : `${d.name} shows ${signed(by)} at once, and keeps it until it's online.`);
+    draw();
+    if (d.online) setTimeout(() => sync(d), 900);
+  }
+  function sync(d) {
+    if (!d.online) return;
+    const sent = d.waiting.splice(0);
+    sent.forEach((c) => log.push({ ...c, from: d.name }));
+    const first = log.length - sent.length + 1;
+    devices.filter((o) => o.online).forEach((o) => (o.seen = log.length));
+    const all = devices.every((o) => o.online && !o.waiting.length);
+    if (sent.length) say(`The cloud numbered ${sent.length > 1 ? `them ${first} to ${log.length}` : `it ${first}`}. ${all ? `Both devices now have ${total(log)}.` : 'The other device gets it when it comes back.'}`);
+    else if (all) say(`Both devices now have ${total(log)}.`);
+    draw();
+  }
+  function draw() {
+    $('log').innerHTML = log.map((c, i) => `<li><b>${i + 1}</b>${signed(c.by)} from ${c.from}</li>`).join('');
+    $('log').scrollLeft = 1e6;
+    devices.forEach((d, i) => {
+      $('n' + i).textContent = confirmed(d) + total(d.waiting);
+      $('c' + i).textContent = confirmed(d);
+      $('w' + i).textContent = d.waiting.map((c) => signed(c.by)).join(' ') || 'nothing';
+      $('s' + i).textContent = d.seen;
+      $('net' + i).textContent = d.online ? 'Go offline' : 'Go online';
+      $('net' + i).setAttribute('aria-pressed', !d.online);
+      $('wire' + i).className = 'wire' + (d.online ? '' : ' off');
+      $('wire' + i).firstChild.textContent = d.online ? 'connected' : 'offline';
+    });
+  }
+  draw();
+  say('Press “Go online” on the phone. Its −2 and the +4 it missed both count.');
+}
+</script>
+</body>
+</html>

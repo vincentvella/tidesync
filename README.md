@@ -4,6 +4,15 @@ Live, offline-first sync between one person's devices, with browser sign-in.
 
 Every device keeps its own SQLite database and works on it first. When it's online, changes go to a small database in the cloud, one per account, and straight on to the person's other devices. Runs on [Cloudflare Durable Objects](https://developers.cloudflare.com/durable-objects/), with [Drizzle](https://orm.drizzle.team) tables and [Zod](https://zod.dev) checking every message.
 
+![Each device keeps its own tables, the changes it hasn't sent yet and the last number it has seen. The cloud numbers every change and sends it to all of that person's devices. A sign-in service says whose each device is.](https://raw.githubusercontent.com/vincentvella/tidesync/main/docs/architecture.svg)
+
+1. A change is saved on the device and shown at once, online or not.
+2. The cloud gives it the next number in that person's history.
+3. Every device applies the numbered changes in order, so they all end up the same.
+4. A device that was away says the last number it saw and gets everything after it.
+
+[`docs/index.html`](docs/index.html) goes deeper, with a working model to play with. Open it in a browser.
+
 > **Early.** Tested with a local cloud and a stand-in sign-in service. Not yet run against real Clerk or a deployed Worker.
 
 It works in Expo apps (development builds) and Bun processes, such as a desktop app's local server. It doesn't work in web pages, because browsers can't send the sign-in header it uses.

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 480" role="img" aria-label="Each device keeps its own database and a queue of unsent changes. The cloud numbers every change and sends it to all of that person's devices. A sign-in service says who each device belongs to." font-family="Overpass, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="15" fill="#13242e">
+  <defs>
+    <marker id="to" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#d6127e"/></marker>
+    <marker id="ask" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#13242e"/></marker>
+  </defs>
+  <rect width="1000" height="480" rx="10" fill="#bfe3ee"/>
+  <g fill="#fbfbf2" stroke="#a8551b" stroke-width="1.5">
+    <rect x="30" y="30" width="230" height="260" rx="22"/>
+    <rect x="385" y="30" width="230" height="260" rx="22"/>
+    <rect x="740" y="30" width="230" height="260" rx="22"/>
+    <rect x="385" y="380" width="230" height="70" rx="22"/>
+  </g>
+  <g font-size="19" font-weight="700" text-anchor="middle">
+    <text x="145" y="64">Phone app</text>
+    <text x="500" y="64">Cloud</text>
+    <text x="855" y="64">Desktop app</text>
+    <text x="500" y="411">Sign-in service</text>
+  </g>
+  <g text-anchor="middle" font-size="14">
+    <text x="145" y="85">Expo</text>
+    <text x="500" y="85">one Durable Object per account</text>
+    <text x="855" y="85">Bun</text>
+    <text x="500" y="433">Clerk, or any OAuth with PKCE</text>
+  </g>
+  <g fill="#e4efe9" stroke="none">
+    <rect x="50" y="102" width="190" height="48" rx="8"/><rect x="50" y="160" width="190" height="48" rx="8"/><rect x="50" y="218" width="190" height="48" rx="8"/>
+    <rect x="405" y="102" width="190" height="106" rx="8"/><rect x="405" y="218" width="190" height="48" rx="8"/>
+    <rect x="760" y="102" width="190" height="48" rx="8"/><rect x="760" y="160" width="190" height="48" rx="8"/><rect x="760" y="218" width="190" height="48" rx="8"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="145" y="131">Your tables</text><text x="145" y="189">Changes not sent yet</text><text x="145" y="247">Last number seen</text>
+    <text x="500" y="131" font-weight="700">Every change, in order</text>
+    <text x="500" y="157">1: add 10 LEDs</text><text x="500" y="177">2: use 2</text><text x="500" y="197">3: add 5</text>
+    <text x="500" y="247">Your tables</text>
+    <text x="855" y="131">Your tables</text><text x="855" y="189">Changes not sent yet</text><text x="855" y="247">Last number seen</text>
+  </g>
+  <g stroke="#d6127e" stroke-width="3" fill="none">
+    <path d="M264 126H380" marker-start="url(#to)"/>
+    <path d="M264 184H380" marker-end="url(#to)"/>
+    <path d="M620 126H736" marker-end="url(#to)"/>
+    <path d="M620 184H736" marker-start="url(#to)"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="322" y="116">numbered</text><text x="322" y="174">new changes</text>
+    <text x="678" y="116">numbered</text><text x="678" y="174">new changes</text>
+  </g>
+  <g stroke="#13242e" stroke-width="1.8" fill="none">
+    <path d="M145 294V415H380" marker-end="url(#ask)"/>
+    <path d="M855 294V415H620" marker-end="url(#ask)"/>
+    <path d="M500 294V376" marker-end="url(#ask)"/>
+  </g>
+  <text x="160" y="404">signs in, in the browser</text>
+  <text x="840" y="404" text-anchor="end">signs in, in the browser</text>
+  <text x="512" y="340">whose token is this?</text>
+</svg>
