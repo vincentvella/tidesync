@@ -13,7 +13,7 @@ Every device keeps its own SQLite database and works on it first. When it's onli
 
 [How tidesync works](https://vincentvella.github.io/tidesync/) goes deeper, with a working model to play with.
 
-> **Early.** Tested with a local cloud and a stand-in sign-in service. Not yet run against real Clerk or a deployed Worker.
+> **Early.** Its tests use a local cloud and a stand-in sign-in service. Real Clerk sign-in (a development instance) and a deployed Worker have been checked by hand from two iOS simulators, not yet in a released app.
 
 It works in Expo apps (development builds) and Bun processes, such as a desktop app's local server. It doesn't work in web pages, because browsers can't send the sign-in header it uses.
 
@@ -145,4 +145,5 @@ People keep using old builds, and the cloud keeps every change ever made. So:
 ## Limits
 
 - Each account's full history is kept, and a new device replays all of it.
+- Signing out of an Expo app doesn't sign the system browser out of Clerk, so the next sign-in on that device can reuse the last person's login.
 - A connected device stays connected after its access is revoked, until it next reconnects.
