@@ -201,6 +201,7 @@ export function syncClient<C extends { id: string }>({ definition, db, open, onU
     /** Kept here first, so it survives being offline or closed. */
     change(input: C) {
       const change = definition.change.parse(input);
+      if (waiting().some((w) => w.id === change.id)) return; // the same change again, after a crash
       ahead((tx) => definition.apply(tx, change)); // throws here, where the person can be told, rather than later
       db.insert(pending).values({ id: change.id, change }).run();
       if (status === 'live') send({ type: 'push', changes: [change] });

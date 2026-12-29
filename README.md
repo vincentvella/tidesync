@@ -107,7 +107,7 @@ import { openSync } from 'tidesync/bun';
 const account = await openSync({ definition, migrationsFolder, database: 'sync.db', service: 'com.example.app', config });
 ```
 
-Both give you `signIn()`, `signOut()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
+Both give you `signIn()`, `signOut()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
 
 Read through `read` or `useSync`, not the database directly: they include changes that haven't reached the cloud yet. Signing out empties the device, so warn people first if `waiting` isn't 0.
 

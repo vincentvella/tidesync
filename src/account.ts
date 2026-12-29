@@ -12,7 +12,7 @@ export type SyncConfig = {
   issuer: string;
   clientId: string;
 };
-export type SyncState = { signedIn: boolean; status: SyncStatus; /** Changes not sent yet. */ waiting: number };
+export type SyncState = { signedIn: boolean; /** Whose data this is: the sign-in service's id for them. */ user: string | null; status: SyncStatus; /** Changes not sent yet. */ waiting: number };
 
 export type AccountOptions<C extends { id: string }> = {
   definition: Definition<C>;
@@ -59,7 +59,7 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
   if (session) client.start();
 
   return {
-    state: (): SyncState => ({ signedIn: !!session, status: client.status(), waiting: client.waiting() }),
+    state: (): SyncState => ({ signedIn: !!session, user: session?.user ?? null, status: client.status(), waiting: client.waiting() }),
     read: client.read,
     /** Makes a change here at once, and sends it when possible. Throws if it isn't valid. */
     change(change: C) {
@@ -79,7 +79,10 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
       const next = await signIn(config, device);
       if (!next) return false;
       client.stop();
-      if (session?.user !== next.user) client.forget(); // never mix two people's data
+      if (session?.user !== next.user) {
+        await keep(null); // so nobody can read the emptied tables as still being the last person's
+        client.forget(); // never mix two people's data
+      }
       await keep(next);
       client.start();
       return true;

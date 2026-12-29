@@ -91,6 +91,7 @@ test('stopping and starting while still connecting leaves one connection', async
 function desktop(name: string) {
   const it = {
     saved: null as string | null,
+    save: async (v: string | null) => void (it.saved = v),
     browse: ((page) => void fetch(`${page}&as=${name}`)) as (page: string) => void,
     open: () =>
       openSync({
@@ -100,7 +101,7 @@ function desktop(name: string) {
         service: 'tidesync-test',
         config: { cloud: cloud.url, issuer: signIn.url, clientId: 'test' },
         open: (page) => it.browse(page),
-        vault: { load: async () => it.saved, save: async (v) => void (it.saved = v) },
+        vault: { load: async () => it.saved, save: (v) => it.save(v) },
       }),
   };
   return it;
@@ -185,4 +186,31 @@ test('signing out while the session is being renewed stays signed out', async ()
   expect(account.state()).toMatchObject({ signedIn: false, status: 'offline' });
   signIn.delay = 0;
   signIn.lifetime = 3600;
+});
+
+test('signing in as someone else never shows the emptied tables as the last person’s', async () => {
+  const mac = desktop('sam');
+  const account = await mac.open();
+  await account.signIn();
+  await until(() => account.state().status === 'live');
+  const sam = account.state().user;
+  const fan = add('Fan');
+  account.change(fan);
+  account.change(fan); // the same change again is the same change
+  expect(account.read(all)).toMatchObject([{ quantity: 1 }]);
+  let wrong = false;
+  account.subscribe(() => void Promise.resolve().then(() => (wrong ||= account.state().user === sam && !account.read(all).length)));
+  const watch = setInterval(() => (wrong ||= account.state().user === sam && !account.read(all).length), 0);
+  const save = mac.save;
+  mac.save = async (v) => {
+    await Bun.sleep(30); // a slow keychain
+    await save(v);
+  };
+  mac.browse = (page) => void fetch(`${page}&as=tia`);
+  await account.signIn();
+  clearInterval(watch);
+  expect(wrong).toBe(false);
+  expect(account.state().user).not.toBe(sam);
+  expect(account.read(all)).toEqual([]);
+  account.close();
 });
