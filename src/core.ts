@@ -1,5 +1,5 @@
 // Shared by devices and the cloud, so a message handled on only one side doesn't compile.
-import { sql } from 'drizzle-orm';
+import { and, asc, gt, sql } from 'drizzle-orm';
 import { integer, sqliteTable, text, type BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 import { z } from 'zod';
 
@@ -39,11 +39,15 @@ export const PONG = 'pong';
 /** Why the cloud hung up for good. Any other close is worth another try. */
 export const CLOSED = { outdated: 4001, malformed: 4002, signedOut: 4003 } as const;
 
-/** Cloud only: every change, in order. shortcut: grows for good; fold old ones into a snapshot once a log is slow to replay. */
+/**
+ * Cloud only: every change, in order. One that was replaced keeps its row, with null for the change, so sending it again is still recognised.
+ * shortcut: those rows (about 100 bytes) stay for good; drop old ones if an account's database gets large.
+ */
 export const log = sqliteTable('_sync_log', {
   seq: integer().primaryKey({ autoIncrement: true }),
   id: text().notNull().unique(),
   change: text({ mode: 'json' }).$type<any>().notNull(),
+  key: text(),
 });
 /** Devices only: made here and not yet confirmed by the cloud. */
 export const pending = sqliteTable('_sync_pending', {
@@ -73,9 +77,15 @@ export function dropped(raw: unknown, parsed: unknown): boolean {
 }
 
 export function createLog(db: SyncDb) {
-  db.run(sql`create table if not exists _sync_log (seq integer primary key autoincrement not null, id text not null unique, change text not null)`);
+  db.run(sql`create table if not exists _sync_log (seq integer primary key autoincrement not null, id text not null unique, change text not null, key text)`);
+  // Made before 0.2, without the key. Changes already there are kept, not trimmed.
+  if (!db.all<{ name: string }>(sql`pragma table_info(_sync_log)`).some((c) => c.name === 'key')) db.run(sql`alter table _sync_log add column key text`);
+  db.run(sql`create index if not exists _sync_log_key on _sync_log (key)`);
   createCursor(db);
 }
+/** The changes after `since` that haven't been replaced. */
+export const history = (db: SyncDb, since: number, limit: number): Logged<any>[] =>
+  db.select({ seq: log.seq, change: log.change }).from(log).where(and(gt(log.seq, since), sql`${log.change} <> 'null'`)).orderBy(asc(log.seq)).limit(limit).all();
 export function createQueue(db: SyncDb) {
   db.run(sql`create table if not exists _sync_pending ("order" integer primary key autoincrement not null, id text not null unique, change text not null)`);
   createCursor(db);

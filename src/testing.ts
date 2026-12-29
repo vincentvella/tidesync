@@ -1,4 +1,4 @@
-// A stand-in for the sign-in service, for tests and local runs: the same three endpoints, made-up people and no passwords. Needs Bun.
+// A stand-in for the sign-in service, for tests and local runs: the same endpoints, made-up people and no passwords. Needs Bun.
 // Never make it reachable from outside this computer: anyone can sign in as anyone.
 export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
   const codes = new Map<string, { user: string; challenge: string; returnTo: string }>();
@@ -41,6 +41,13 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
         codes.delete(form.get('code') ?? '');
         const challenge = new Bun.CryptoHasher('sha256').update(form.get('code_verifier') ?? '').digest('base64url');
         return code && code.challenge === challenge && code.returnTo === form.get('redirect_uri') ? Response.json(issue(code.user)) : Response.json({ error: 'invalid_grant' }, { status: 400 });
+      },
+      '/v1/users/:id': {
+        DELETE: (req) => {
+          if (server.down) return new Response(null, { status: 503 });
+          for (const tokens of [access, refresh]) for (const [token, user] of tokens) if (user === req.params.id) tokens.delete(token);
+          return Response.json({ deleted: true });
+        },
       },
       '/oauth/userinfo': (req) => {
         if (server.down) return new Response(null, { status: 503 });

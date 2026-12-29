@@ -23,7 +23,7 @@ export type Device = {
 export class SignedOut extends Error {}
 
 /** Gives up after 15 s, so a stalled request can't hold up syncing for good. */
-async function request(url: string, init: RequestInit) {
+export async function request(url: string, init: RequestInit) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), 15_000);
   try {

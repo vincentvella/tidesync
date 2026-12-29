@@ -68,6 +68,14 @@ Rules that keep every device the same:
 - **`apply` depends only on its arguments.** No clock and no random values. Put them in the change.
 - **Ignore what's already gone.** Another device may have deleted the row. Throwing refuses the change.
 
+Some changes only matter until the next one, like a reading position. Name them with `replaces`, and the cloud drops each one when a newer one has the same name. A new device then has far less to replay:
+
+```ts
+replaces: (c) => (c.type === 'position' ? `position ${c.bookId}` : null),
+```
+
+Only do this for changes that set something outright: applying the last alone must leave the same tables as applying them all.
+
 Then make the migrations, again after every table change:
 
 ```sh
@@ -96,6 +104,14 @@ export default {
 "vars": { "ISSUER": "https://clerk.example.com" }
 ```
 
+To let people delete their account, which Apple requires of apps that create them, also pass `deleteUser`. It needs a Clerk secret key, kept as a Worker secret:
+
+```ts
+import { deleteClerkUser, syncRequest } from 'tidesync/cloudflare';
+
+syncRequest(req, { issuer: env.ISSUER, accounts: env.ACCOUNTS, deleteUser: (user) => deleteClerkUser(user, env.CLERK_SECRET_KEY) });
+```
+
 ## 3. The devices
 
 ```tsx
@@ -116,9 +132,9 @@ import { openSync } from 'tidesync/bun';
 const account = await openSync({ definition, migrationsFolder, database: 'sync.db', service: 'com.example.app', config });
 ```
 
-Both give you `signIn()`, `signOut()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
+Both give you `signIn()`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
 
-Read through `read` or `useSync`, not the database directly: they include changes that haven't reached the cloud yet. Signing out empties the device, so warn people first if `waiting` isn't 0.
+Read through `read` or `useSync`, not the database directly: they include changes that haven't reached the cloud yet. Signing out empties the device, so warn people first if `waiting` isn't 0. `deleteAccount()` also erases the person and their data from the cloud and Clerk, and signs out their other devices. If it throws, this device is unchanged.
 
 ## Sign-in
 
@@ -144,6 +160,5 @@ People keep using old builds, and the cloud keeps every change ever made. So:
 
 ## Limits
 
-- Each account's full history is kept, and a new device replays all of it.
-- Signing out of an Expo app doesn't sign the system browser out of Clerk, so the next sign-in on that device can reuse the last person's login.
+- Each account's history is kept, apart from changes that were replaced, and a new device replays all of it.
 - A connected device stays connected after its access is revoked, until it next reconnects.

@@ -2,7 +2,7 @@
 import { syncClient, type SyncStatus } from './client.js';
 import type { SyncDb } from './core.js';
 import type { Definition } from './index.js';
-import { refreshed, sessionSchema, signIn, SignedOut, type Device, type Session } from './sign-in.js';
+import { refreshed, request, sessionSchema, signIn, SignedOut, type Device, type Session } from './sign-in.js';
 
 /** None of these are secret. */
 export type SyncConfig = {
@@ -43,6 +43,11 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
       const next = await refreshed(config, from);
       if (session === from) await keep(next); // unless they signed out meanwhile
     })().finally(() => (renewing = undefined)));
+  const bearer = async () => {
+    if (session && session.expires < Date.now() + 60_000) await renew(session);
+    if (!session) throw new SignedOut('Sign in first.');
+    return `Bearer ${session.access}`;
+  };
   const changed = () => listeners.forEach((l) => l());
   const client = syncClient<C>({
     definition,
@@ -50,13 +55,16 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     onRefused,
     onUpdate: changed,
     open: async () => {
-      if (!session) throw new SignedOut();
-      if (session.expires < Date.now() + 60_000) await renew(session);
-      if (!session) throw new SignedOut();
-      return connect(config.cloud, { authorization: `Bearer ${session.access}` });
+      return connect(config.cloud, { authorization: await bearer() });
     },
   });
   if (session) client.start();
+  const leave = async () => {
+    client.stop();
+    await keep(null);
+    client.forget();
+    changed();
+  };
 
   return {
     state: (): SyncState => ({ signedIn: !!session, user: session?.user ?? null, status: client.status(), waiting: client.waiting() }),
@@ -90,11 +98,13 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     /** Stops syncing until the app opens it again. Nothing is lost. */
     close: () => client.stop(),
     /** Empties this device. Check `state().waiting` first: unsent changes are lost. */
-    async signOut() {
-      client.stop();
-      await keep(null);
-      client.forget();
-      changed();
+    signOut: leave,
+    /** Erases the account and its data in the cloud, for good, then signs out. If it throws, nothing changed here. */
+    async deleteAccount() {
+      const res = await request(config.cloud.replace(/^ws/, 'http'), { method: 'DELETE', headers: { authorization: await bearer() } });
+      if (res.status === 401) throw new SignedOut('That sign-in is no longer valid. Sign in again.');
+      if (!res.ok) throw new Error(`The account could not be deleted (${res.status}). Try again.`);
+      await leave();
     },
   };
 }

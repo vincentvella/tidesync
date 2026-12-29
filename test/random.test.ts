@@ -33,9 +33,11 @@ test.concurrent.each(seeds)('seed %i', async (seed) => {
   for (let step = 0; step < 250; step++) {
     const i = pick(3);
     const d = devices[i]!;
-    const seen = d.read(all);
+    const everything = d.read(all);
+    const seen = everything.filter((p) => !p.name.startsWith('set'));
+    const sets = everything.filter((p) => p.name.startsWith('set'));
     const part = seen[pick(seen.length || 1)];
-    const what = pick(20);
+    const what = pick(26);
     if (what < 3 || !part) {
       const partId = uuid();
       total.set(partId, 1_000_000); // far from zero, where taking away stops
@@ -47,6 +49,11 @@ test.concurrent.each(seeds)('seed %i', async (seed) => {
     } else if (what === 13) {
       removed.add(part.id);
       d.change({ id: uuid(), type: 'remove', partId: part.id });
+    } else if (what >= 20) {
+      // Set outright, so the cloud forgets all but the last. Which one is last depends on timing; that everyone agrees doesn't.
+      const set = sets[pick(3)];
+      if (set) d.change({ id: uuid(), type: 'count', partId: set.id, quantity: pick(1000) });
+      else d.change({ id: uuid(), type: 'add', partId: uuid(), name: `set ${names++}`, quantity: 0 });
     } else if (what === 14) d.stop();
     else if (what === 15) d.cut();
     else if (what === 16) d.reconnect();
@@ -63,8 +70,10 @@ test.concurrent.each(seeds)('seed %i', async (seed) => {
     throw new Error(`Stuck: ${devices.map((d) => `${d.status()} with ${d.waiting()} waiting`).join(', ')}`);
   });
   const expected = [...total].filter(([id]) => !removed.has(id)).sort();
-  const got = () => devices.map((d) => d.read(all).map((p) => [p.id, p.quantity]).sort());
-  await until(() => got().every((g) => Bun.deepEquals(g, expected)), 5000).catch(() => {});
+  const got = (set = false) => devices.map((d) => d.read(all).filter((p) => p.name.startsWith('set') === set).map((p) => [p.id, p.quantity]).sort());
+  const agreed = () => got(true).every((g, _, [one]) => Bun.deepEquals(g, one));
+  await until(() => agreed() && got().every((g) => Bun.deepEquals(g, expected)), 5000).catch(() => {});
+  for (const g of got(true)) expect(g).toEqual(got(true)[0]!);
   for (const g of got()) expect(g).toEqual(expected);
   for (const d of devices) {
     expect(d.refused).toEqual([]);

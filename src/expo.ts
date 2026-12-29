@@ -37,7 +37,8 @@ export async function openSync<C extends { id: string }>({ migrations, scheme, d
       uuid: Crypto.randomUUID,
       sha256: (text) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, text, { encoding: Crypto.CryptoEncoding.BASE64 }),
       browse: async (page) => {
-        const result = await WebBrowser.openAuthSessionAsync(page(returnTo), returnTo);
+        // A private session, or signing out would leave the browser signed in for whoever is next.
+        const result = await WebBrowser.openAuthSessionAsync(page(returnTo), returnTo, { preferEphemeralSession: true });
         return result.type === 'success' ? { returnTo, url: result.url } : null;
       },
       load: () => SecureStore.getItemAsync(key),

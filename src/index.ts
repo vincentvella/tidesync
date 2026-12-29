@@ -19,6 +19,11 @@ export type Definition<C extends { id: string }> = {
    * no clock, no random values. Throwing refuses the change. Something another device may have deleted should be ignored, not thrown.
    */
   apply: (db: SyncDb, change: C) => void;
+  /**
+   * Keeps history short. When two changes give the same name here, the cloud drops the older one, so a new device never hears of it.
+   * Only for changes that set something outright, like a position: applying the last alone must leave the same tables as applying them all.
+   */
+  replaces?: (change: C) => string | null;
 };
 
 export const defineSync = <C extends { id: string }>(definition: Definition<C>) => definition;
