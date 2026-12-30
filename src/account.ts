@@ -1,4 +1,6 @@
 // One device: who is signed in, and their synced data.
+import { z } from 'zod';
+
 import { syncClient, type SyncStatus } from './client.js';
 import type { SyncDb } from './core.js';
 import type { Definition } from './index.js';
@@ -13,7 +15,7 @@ export type SyncConfig = {
   /** For `signIn`. */
   clientId?: string;
 };
-export type SyncState = { signedIn: boolean; /** Whose data this is: the sign-in service's id for them. */ user: string | null; status: SyncStatus; /** Changes not sent yet. */ waiting: number };
+export type SyncState = { signedIn: boolean; /** Whose data this is: the sign-in service's id for them. */ user: string | null; /** Their email address, to show whose account this is. Null until the cloud has said, and if it isn't set up to. */ email: string | null; status: SyncStatus; /** Changes not sent yet. */ waiting: number };
 
 export type AccountOptions<C extends { id: string }> = {
   definition: Definition<C>;
@@ -54,7 +56,30 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     if (!session) throw new SignedOut('Sign in first.');
     return `Bearer ${session.access}`;
   };
-  const changed = () => listeners.forEach((l) => l());
+  let email: { of: string; address: string | null } | null = null;
+  let wasLive = false;
+  const changed = () => {
+    const live = client.status() === 'live';
+    if (live && !wasLive) void learnEmail();
+    wasLive = live;
+    listeners.forEach((l) => l());
+  };
+  const cloudOverHttp = config.cloud.replace(/^ws/, 'http');
+  /** Asked at each connection until answered. Only for showing, so failing is fine. */
+  async function learnEmail() {
+    const who = session?.user;
+    if (!who || email?.of === who) return;
+    try {
+      const res = await request(cloudOverHttp, { headers: { authorization: await bearer() } });
+      if (!res.ok) return; // an older cloud, or one without `emailOf`
+      const { email: address } = z.object({ email: z.string().nullable() }).parse(await res.json());
+      if (session?.user !== who) return;
+      email = { of: who, address };
+      changed();
+    } catch {
+      // the next connection asks again
+    }
+  }
   const client = syncClient<C>({
     definition,
     db,
@@ -83,7 +108,7 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
   };
 
   return {
-    state: (): SyncState => ({ signedIn: !!session, user: session?.user ?? null, status: client.status(), waiting: client.waiting() }),
+    state: (): SyncState => ({ signedIn: !!session, user: session?.user ?? null, email: session && email?.of === session.user ? email.address : null, status: client.status(), waiting: client.waiting() }),
     read: client.read,
     /** Makes changes here at once, and sends them when possible. Throws if one isn't valid, and then makes none. Give many together: one at a time is slow. */
     change(...changes: C[]) {
@@ -115,7 +140,7 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     signOut: leave,
     /** Erases the account and its data in the cloud, for good, then signs out. If it throws, nothing changed here. */
     async deleteAccount() {
-      const res = await request(config.cloud.replace(/^ws/, 'http'), { method: 'DELETE', headers: { authorization: await bearer() } });
+      const res = await request(cloudOverHttp, { method: 'DELETE', headers: { authorization: await bearer() } });
       if (res.status === 401) throw new SignedOut('That sign-in is no longer valid. Sign in again.');
       if (!res.ok) throw new Error(`The account could not be deleted (${res.status}). Try again.`);
       await leave();

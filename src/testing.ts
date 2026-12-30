@@ -44,6 +44,7 @@ export function fakeSignIn(port = 0, people = ['vera', 'sam']) {
         return code && code.challenge === challenge && code.returnTo === form.get('redirect_uri') ? Response.json(issue(code.user)) : Response.json({ error: 'invalid_grant' }, { status: 400 });
       },
       '/v1/users/:id': {
+        GET: (req): Response => (server.down ? new Response(null, { status: 503 }) : Response.json({ primary_email_address_id: 'b', email_addresses: [{ id: 'a', email_address: 'old@example.com' }, { id: 'b', email_address: `${req.params.id}@example.com` }] })),
         DELETE: (req) => {
           if (server.down) return new Response(null, { status: 503 });
           for (const tokens of [access, refresh]) for (const [token, user] of tokens) if (user === req.params.id) tokens.delete(token);

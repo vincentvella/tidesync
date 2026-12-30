@@ -82,6 +82,7 @@ test('deleting an account erases it everywhere, and failing to changes nothing',
     vault: { load: async () => vault.saved, save: async (v) => void (vault.saved = v) },
   });
   await mac.signIn();
+  await until(() => mac.state().email === 'jo@example.com'); // so people can see whose account they are deleting
   const [phone, other] = [device<Change>('jo'), device<Change>('kim')];
   phone.start();
   other.start();
@@ -96,13 +97,15 @@ test('deleting an account erases it everywhere, and failing to changes nothing',
   expect(await sent('jo')).toHaveLength(1);
 
   await mac.deleteAccount();
-  expect(mac.state()).toMatchObject({ signedIn: false, user: null });
+  expect(mac.state()).toMatchObject({ signedIn: false, user: null, email: null });
   expect(mac.read(all)).toEqual([]);
   expect(vault.saved).toBeNull();
   await until(() => phone.status() === 'signed-out');
   await expect(mac.deleteAccount()).rejects.toThrow('Sign in first');
   expect(await sent('kim')).toHaveLength(1); // nobody else's
   expect((await fetch(url.replace('ws', 'http'), { method: 'DELETE', headers: { authorization: 'Bearer nonsense' } })).status).toBe(401);
+  expect((await fetch(url.replace('ws', 'http'), { headers: { authorization: 'Bearer nonsense' } })).status).toBe(401);
+  expect((await fetch(url.replace('ws', 'http'))).status).toBe(426);
   mac.close();
   phone.stop();
   other.stop();

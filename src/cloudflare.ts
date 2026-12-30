@@ -222,6 +222,8 @@ type Options = {
   accounts: { getByName: (user: string) => { fetch: (req: Request) => Promise<Response> } };
   /** Lets people delete their account: removes this person from the sign-in service, or throws. Their data here goes too. See `deleteClerkUser`. */
   deleteUser?: (user: string) => Promise<void>;
+  /** Lets a signed-in device show whose account it is: this person's email address, or null. See `clerkEmail`. */
+  emailOf?: (user: string) => Promise<string | null>;
   /** For `signInWith`: any long random Worker secret. Changing it signs everyone out. */
   loginSecret?: string;
 };
@@ -230,6 +232,24 @@ type Options = {
 export async function deleteClerkUser(user: string, secretKey: string, api = 'https://api.clerk.com'): Promise<void> {
   const res = await fetch(`${api}/v1/users/${encodeURIComponent(user)}`, { method: 'DELETE', headers: { authorization: `Bearer ${secretKey}` } });
   if (!res.ok && res.status !== 404) throw new Error(`Clerk answered ${res.status}`);
+}
+
+const clerkUser = z.object({ primary_email_address_id: z.string().nullish(), email_addresses: z.array(z.object({ id: z.string(), email_address: z.string() })) });
+/** For `emailOf`. The secret key belongs in a Worker secret, never in an app. */
+export async function clerkEmail(user: string, secretKey: string, api = 'https://api.clerk.com'): Promise<string | null> {
+  const res = await fetch(`${api}/v1/users/${encodeURIComponent(user)}`, { headers: { authorization: `Bearer ${secretKey}` } });
+  if (!res.ok) throw new Error(`Clerk answered ${res.status}`);
+  const { primary_email_address_id: primary, email_addresses: all } = clerkUser.parse(await res.json());
+  return all.find((e) => e.id === primary)?.email_address ?? null;
+}
+
+async function tellEmail(user: string, emailOf: (user: string) => Promise<string | null>): Promise<Response> {
+  try {
+    return Response.json({ email: await emailOf(user) }, { headers: { 'cache-control': 'no-store' } });
+  } catch (e) {
+    console.error('Could not look up an email address', e);
+    return new Response('Try again', { status: 502 });
+  }
 }
 
 /** The person first: if that fails nothing is lost, and once it's done no device of theirs can put data back. */
@@ -265,7 +285,8 @@ export async function syncRequest(req: Request, options: Options): Promise<Respo
   const token = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
   if (req.method === 'POST') return giveLogin(token, options);
   const deleting = req.method === 'DELETE';
-  if (!deleting && req.headers.get('upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
+  const connecting = !deleting && req.headers.get('upgrade') === 'websocket';
+  if (!deleting && !connecting && !(req.method === 'GET' && token && options.emailOf)) return new Response('Expected a WebSocket', { status: 426 });
 
   const headers = new Headers(req.headers);
   headers.delete(LOGIN); // only this Worker may say it
@@ -276,8 +297,9 @@ export async function syncRequest(req: Request, options: Options): Promise<Respo
     if (login) headers.set(LOGIN, login.id);
   } else user = await whoIs(token, options.issuer);
 
-  if (!deleting) return user ? options.accounts.getByName(user).fetch(new Request(req, { headers })) : signedOut();
+  if (connecting) return user ? options.accounts.getByName(user).fetch(new Request(req, { headers })) : signedOut();
   const login = headers.get(LOGIN);
   if (user && login && !(await options.accounts.getByName(user).fetch(new Request('https://account/', { headers: { [LOGIN]: login } }))).ok) user = null;
-  return user ? deleteAccount(req, user, options) : new Response('Sign in again', { status: 401 });
+  if (!user) return new Response('Sign in again', { status: 401 });
+  return deleting ? deleteAccount(req, user, options) : tellEmail(user, options.emailOf!);
 }

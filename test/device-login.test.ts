@@ -85,10 +85,12 @@ test('deleting the account ends every login, for good', async () => {
   await b.signInWith(await signIn.sessionFor('max'));
   await until(() => b.state().status === 'live');
   const old = loginOf(b);
+  await until(() => a.state().email === `${a.state().user}@example.com`);
   await a.deleteAccount();
   expect(a.state().signedIn).toBe(false);
   await until(() => b.state().status === 'signed-out');
   expect(await ask('DELETE', old)).toBe(401);
+  expect(await ask('GET', old)).toBe(401); // nor can it still ask whose account it was
   await cloud.stop(); // the account's object starts afresh
   await cloud.start();
   expect(await ask('DELETE', old)).toBe(401);

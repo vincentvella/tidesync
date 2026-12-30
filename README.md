@@ -104,12 +104,17 @@ export default {
 "vars": { "ISSUER": "https://clerk.example.com" }
 ```
 
-To let people delete their account, which Apple requires of apps that create them, also pass `deleteUser`. It needs a Clerk secret key, kept as a Worker secret:
+To let people delete their account, which Apple requires of apps that create them, also pass `deleteUser`. Pass `emailOf` too, so they can see which account they are deleting. Both need a Clerk secret key, kept as a Worker secret:
 
 ```ts
-import { deleteClerkUser, syncRequest } from 'tidesync/cloudflare';
+import { clerkEmail, deleteClerkUser, syncRequest } from 'tidesync/cloudflare';
 
-syncRequest(req, { issuer: env.ISSUER, accounts: env.ACCOUNTS, deleteUser: (user) => deleteClerkUser(user, env.CLERK_SECRET_KEY) });
+syncRequest(req, {
+  issuer: env.ISSUER,
+  accounts: env.ACCOUNTS,
+  deleteUser: (user) => deleteClerkUser(user, env.CLERK_SECRET_KEY),
+  emailOf: (user) => clerkEmail(user, env.CLERK_SECRET_KEY),
+});
 ```
 
 ## 3. The devices
@@ -132,7 +137,7 @@ import { openSync } from 'tidesync/bun';
 const account = await openSync({ definition, migrationsFolder, database: 'sync.db', service: 'com.example.app', config });
 ```
 
-Both give you `signIn()`, `signInWith(token)`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
+Both give you `signIn()`, `signInWith(token)`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`, and `email` once the cloud has answered `emailOf`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
 
 `change` takes several changes at once, all or none, which is much faster than one at a time for a first upload.
 
