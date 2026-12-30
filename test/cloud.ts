@@ -1,6 +1,6 @@
 // A local cloud and devices for tests, shared by every test file.
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asc } from 'drizzle-orm';
@@ -22,15 +22,20 @@ export const all = (db: SyncDb) => db.select().from(parts).orderBy(asc(parts.nam
 
 /** Wrangler running test/<worker>.ts, keeping its data between restarts, even as another version. */
 export function localCloud() {
-  const port = 40000 + Math.floor(Math.random() * 20000);
+  // Below the ports systems hand to outgoing connections (Linux: from 32768), which can't be listened on until a minute after they close.
+  const port = 20000 + Math.floor(Math.random() * 12000);
   const temp = mkdtempSync(join(tmpdir(), 'tidesync-'));
+  const log = join(temp, 'wrangler.log');
   const signIn = fakeSignIn();
   let running: ReturnType<typeof Bun.spawn>;
   const url = `ws://127.0.0.1:${port}/sync`;
   const start = async (worker = 'worker') => {
     const args = ['dev', join(import.meta.dir, `${worker}.ts`), '-c', join(import.meta.dir, 'wrangler.jsonc'), '--port', String(port), '--inspector-port', '0', '--persist-to', join(temp, 'cloud'), '--var', `ISSUER:${signIn.url}`];
-    running = Bun.spawn([join(import.meta.dir, '../node_modules/.bin/wrangler'), ...args], { stdout: 'ignore', stderr: 'ignore', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
-    await until(() => fetch(`http://127.0.0.1:${port}/`).then((r) => r.status === 404, () => false), 30_000);
+    const out = openSync(log, 'a');
+    running = Bun.spawn([join(import.meta.dir, '../node_modules/.bin/wrangler'), ...args], { stdout: out, stderr: out, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+    await until(() => fetch(`http://127.0.0.1:${port}/`).then((r) => r.status === 404, () => false), 30_000).catch(() => {
+      throw new Error(`The local cloud never started:\n${readFileSync(log, 'utf8').slice(-3000)}`);
+    });
   };
   const stop = async () => {
     running.kill();
