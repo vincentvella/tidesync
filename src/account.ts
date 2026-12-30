@@ -65,12 +65,12 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     listeners.forEach((l) => l());
   };
   const cloudOverHttp = config.cloud.replace(/^ws/, 'http');
-  /** Asked at each connection until answered. Only for showing, so failing is fine. */
+  /** Asked at each connection until answered. Only for showing, so failing is fine, and it never renews the login: that could outlive a sign-out. */
   async function learnEmail() {
-    const who = session?.user;
-    if (!who || email?.of === who) return;
+    if (!session || email?.of === session.user) return;
+    const { user: who, access } = session;
     try {
-      const res = await request(cloudOverHttp, { headers: { authorization: await bearer() } });
+      const res = await request(cloudOverHttp, { headers: { authorization: `Bearer ${access}` } });
       if (!res.ok) return; // an older cloud, or one without `emailOf`
       const { email: address } = z.object({ email: z.string().nullable() }).parse(await res.json());
       if (session?.user !== who) return;

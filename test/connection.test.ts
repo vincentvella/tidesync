@@ -188,6 +188,20 @@ test('signing out while the session is being renewed stays signed out', async ()
   signIn.lifetime = 3600;
 });
 
+test('looking up the email address never renews the login', async () => {
+  const mac = desktop('eve');
+  signIn.lifetime = 1; // always due for renewal
+  const account = await mac.open();
+  let atConnect: string | null = null;
+  account.subscribe(() => void (account.state().status === 'live' && (atConnect ??= mac.saved)));
+  await account.signIn();
+  await until(() => account.state().email !== null);
+  expect(atConnect).not.toBeNull();
+  expect(mac.saved).toBe(atConnect!);
+  account.close();
+  signIn.lifetime = 3600;
+});
+
 test('signing in as someone else never shows the emptied tables as the last person’s', async () => {
   const mac = desktop('sam');
   const account = await mac.open();
