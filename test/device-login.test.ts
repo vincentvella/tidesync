@@ -79,6 +79,54 @@ test('a changed login is refused, and a header cannot stand in for one', async (
   a.close();
 });
 
+test('signing out ends that login only, in the cloud too', async () => {
+  const [a, b] = [await device(), await device()];
+  await a.signInWith(await signIn.sessionFor('ida'));
+  await b.signInWith(await signIn.sessionFor('ida'));
+  await until(() => a.state().status === 'live' && b.state().status === 'live');
+  const [mine, theirs] = [loginOf(a), loginOf(b)];
+  await a.signOut();
+  expect(a.state().signedIn).toBe(false);
+  expect(await ask('GET', mine)).toBe(401);
+  expect(await ask('GET', theirs)).toBe(200);
+  b.change(add('still syncing'));
+  await until(() => b.state().waiting === 0);
+  expect(b.state().status).toBe('live');
+
+  await b.signInWith(await signIn.sessionFor('ida')); // signing in again replaces the login
+  await until(async () => (await ask('GET', theirs)) === 401);
+  await until(() => b.state().status === 'live');
+  b.close();
+});
+
+test('signing out the others ends their logins and connections, and nobody else’s', async () => {
+  const [a, b, other] = [await device(), await device(), await device()];
+  await a.signInWith(await signIn.sessionFor('zoe'));
+  await b.signInWith(await signIn.sessionFor('zoe'));
+  await other.signInWith(await signIn.sessionFor('ned'));
+  await until(() => [a, b, other].every((d) => d.state().status === 'live'));
+  const stolen = loginOf(b);
+  await a.signOutOthers();
+  await until(() => b.state().status === 'signed-out');
+  expect(await ask('GET', stolen)).toBe(401);
+  expect(await ask('PATCH', stolen, { 'tidesync-end': 'others' })).toBe(401); // it can't sign anyone else out
+  a.change(add('mine'));
+  await until(() => a.state().waiting === 0);
+  expect(a.state().status).toBe('live');
+  expect(other.state().status).toBe('live');
+  for (const d of [a, b, other]) d.close();
+});
+
+test('signing out works offline', async () => {
+  const a = await device();
+  await a.signInWith(await signIn.sessionFor('kit'));
+  await until(() => a.state().status === 'live');
+  await cloud.stop();
+  await a.signOut();
+  expect(a.state().signedIn).toBe(false);
+  await cloud.start();
+});
+
 test('deleting the account ends every login, for good', async () => {
   const [a, b] = [await device(), await device()];
   await a.signInWith(await signIn.sessionFor('max'));

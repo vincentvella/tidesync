@@ -11,6 +11,8 @@ import type { Definition } from './index.js';
 const PAGE = 500;
 /** From the Worker to an account: which device login is asking. */
 const LOGIN = 'tidesync-login';
+/** Which device logins to end: `this` one, or the `others`. */
+const END = 'tidesync-end';
 type Migrations = Parameters<typeof migrate>[1];
 
 /** The base class for an app's Durable Object: `export class Account extends syncObject(definition, migrations) {}`. */
@@ -56,6 +58,11 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
       // Logins go with the account, so one from before it was deleted is refused.
       const known = login === null || (!this.erased && this.db.all(sql`select 1 from _sync_logins where id = ${login}`).length > 0);
       if (req.method === 'GET' && !req.headers.has('upgrade')) return new Response(null, { status: known ? 204 : 401 });
+      if (req.method === 'PATCH') {
+        if (!known) return new Response(null, { status: 401 });
+        if (!this.erased) this.endLogins(login, req.headers.get(END) === 'others');
+        return new Response(null, { status: 204 });
+      }
       if (!known) return signedOut();
       if (req.method === 'DELETE') {
         this.erased = true;
@@ -66,7 +73,15 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
       if (this.erased) return signedOut();
       const { 0: device, 1: mine } = new WebSocketPair();
       this.ctx.acceptWebSocket(mine); // lets this object sleep while devices stay connected
+      mine.serializeAttachment({ login });
       return new Response(null, { status: 101, webSocket: device });
+    }
+
+    /** @internal Ends this login, or every other one, and disconnects the devices that used them. */
+    endLogins(login: string | null, others: boolean) {
+      const gone = new Set(this.db.all<{ id: string }>(sql`select id from _sync_logins`).map(({ id }) => id).filter((id) => (id === login) !== others));
+      for (const id of gone) this.db.run(sql`delete from _sync_logins where id = ${id}`);
+      for (const ws of this.ctx.getWebSockets()) if (gone.has(ws.deserializeAttachment()?.login)) ws.close(CLOSED.signedOut, 'Signed out');
     }
 
     override webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
@@ -89,7 +104,7 @@ export function syncObject<C extends { id: string }>(definition: Definition<C>, 
             if (page.length < PAGE) break;
             since = page.at(-1)!.seq;
           }
-          ws.serializeAttachment({ ready: true }); // from here on it hears about everything
+          ws.serializeAttachment({ ...ws.deserializeAttachment(), ready: true }); // from here on it hears about everything
           return this.tell(ws, { type: 'ready' });
         }
         case 'push': {
@@ -202,7 +217,7 @@ async function deviceLogin(token: string, secret: string): Promise<{ user: strin
   }
 }
 
-/** Swaps a Clerk session token, which lasts a minute, for a login that lasts until the account is deleted. */
+/** Swaps a Clerk session token, which lasts a minute, for a login that lasts until it's signed out or the account is deleted. */
 async function giveLogin(token: string, { issuer, accounts, loginSecret }: Options): Promise<Response> {
   if (!loginSecret) return new Response('Device logins are not set up', { status: 501 });
   const user = await whoseSession(token, issuer);
@@ -285,8 +300,10 @@ export async function syncRequest(req: Request, options: Options): Promise<Respo
   const token = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
   if (req.method === 'POST') return giveLogin(token, options);
   const deleting = req.method === 'DELETE';
-  const connecting = !deleting && req.headers.get('upgrade') === 'websocket';
-  if (!deleting && !connecting && !(req.method === 'GET' && token && options.emailOf)) return new Response('Expected a WebSocket', { status: 426 });
+  // Not DELETE: a cloud from before 0.5.0 would take that as deleting the account. It refuses this.
+  const ending = req.method === 'PATCH';
+  const connecting = !deleting && !ending && req.headers.get('upgrade') === 'websocket';
+  if (!deleting && !ending && !connecting && !(req.method === 'GET' && token && options.emailOf)) return new Response('Expected a WebSocket', { status: 426 });
 
   const headers = new Headers(req.headers);
   headers.delete(LOGIN); // only this Worker may say it
@@ -297,6 +314,7 @@ export async function syncRequest(req: Request, options: Options): Promise<Respo
     if (login) headers.set(LOGIN, login.id);
   } else user = await whoIs(token, options.issuer);
 
+  if (ending && user) return options.accounts.getByName(user).fetch(new Request('https://account/', { method: 'PATCH', headers }));
   if (connecting) return user ? options.accounts.getByName(user).fetch(new Request(req, { headers })) : signedOut();
   const login = headers.get(LOGIN);
   if (user && login && !(await options.accounts.getByName(user).fetch(new Request('https://account/', { headers: { [LOGIN]: login } }))).ok) user = null;

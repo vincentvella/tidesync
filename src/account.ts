@@ -97,7 +97,15 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     changed();
   };
 
+  /** Ends device logins in the cloud. Browser sessions belong to the sign-in service, so `this` does nothing for them. */
+  const endLogins = (which: 'this' | 'others', authorization: string) => request(cloudOverHttp, { method: 'PATCH', headers: { authorization, 'tidesync-end': which } });
+  /** Best effort: offline, the login is gone from this device but the cloud still has it. */
+  const retire = async (old: Session | null) => {
+    if (old?.access.startsWith('tide.')) await endLogins('this', `Bearer ${old.access}`).catch(() => {});
+  };
+
   const enter = async (next: Session) => {
+    const old = session;
     client.stop();
     if (session?.user !== next.user) {
       await keep(null); // so nobody can read the emptied tables as still being the last person's
@@ -105,6 +113,7 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     }
     await keep(next);
     client.start();
+    void retire(old);
   };
 
   return {
@@ -136,8 +145,18 @@ export async function syncAccount<C extends { id: string }>({ definition, db, co
     },
     /** Stops syncing until the app opens it again. Nothing is lost. */
     close: () => client.stop(),
-    /** Empties this device. Check `state().waiting` first: unsent changes are lost. */
-    signOut: leave,
+    /** Empties this device, then ends its login in the cloud if it can be reached. Check `state().waiting` first: unsent changes are lost. */
+    async signOut() {
+      const old = session;
+      await leave();
+      await retire(old);
+    },
+    /** Signs out every other device that used `signInWith`, for when someone else may have got in. Throws if the cloud couldn't be reached. */
+    async signOutOthers() {
+      const res = await endLogins('others', await bearer());
+      if (res.status === 401) throw new SignedOut('That sign-in is no longer valid. Sign in again.');
+      if (!res.ok) throw new Error(`The other devices could not be signed out (${res.status}). Try again.`);
+    },
     /** Erases the account and its data in the cloud, for good, then signs out. If it throws, nothing changed here. */
     async deleteAccount() {
       const res = await request(cloudOverHttp, { method: 'DELETE', headers: { authorization: await bearer() } });
