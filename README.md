@@ -137,7 +137,7 @@ import { openSync } from 'tidesync/bun';
 const account = await openSync({ definition, migrationsFolder, database: 'sync.db', service: 'com.example.app', config });
 ```
 
-Both give you `signIn()`, `signInWith(token)`, `signOut()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`, and `email` once the cloud has answered `emailOf`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
+Both give you `signIn()`, `signInWith(token)`, `signOut()`, `signOutOthers()`, `deleteAccount()`, `state()`, `read(query)`, `change(change)`, `subscribe(listener)`, `wake()` and `close()`. `state()` says who is signed in (`user`, and `email` once the cloud has answered `emailOf`) and how it's going: `status` is `live`, `connecting`, `offline`, `signed-out`, `outdated` or `failed`.
 
 `change` takes several changes at once, all or none, which is much faster than one at a time for a first upload.
 
@@ -172,7 +172,9 @@ The cloud checks the token and gives the device a login of its own, so Clerk isn
 syncRequest(req, { issuer: env.ISSUER, accounts: env.ACCOUNTS, loginSecret: env.LOGIN_SECRET });
 ```
 
-A device login lasts until `deleteAccount()`, or until you change `loginSecret`, which signs everyone out. Removing or banning someone in Clerk's dashboard doesn't end it, and signing out only forgets it on that device.
+A device login lasts until that device signs out, another calls `signOutOthers()`, or the account is deleted. Changing `loginSecret` signs everyone out. Removing or banning someone in Clerk's dashboard doesn't end it. Signing out while offline only forgets it on that device; `signOutOthers()` from another one ends it for good.
+
+Give people a "Sign out other devices" button that calls `signOutOthers()`, for when someone else has got into their email. It doesn't reach devices signed in through the browser: end those sessions in Clerk. Both need the cloud on 0.5.0 or later; an older one leaves the login valid.
 
 For tests and local runs, `fakeSignIn()` from `tidesync/testing` stands in for Clerk. Its `sessionFor(user)` gives a session token.
 
